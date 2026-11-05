@@ -28,8 +28,13 @@ head_() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 # «пересборка» то появлялась бы, то нет.
 STUB="$WORK/stub"; mkdir -p "$STUB"
 printf '#!/bin/sh\nexit 0\n'                              > "$STUB/modinfo"
-printf '#!/bin/sh\necho "amneziawg-go v3.0.20260805"\n'   > "$STUB/amneziawg-go"
-printf '#!/bin/sh\necho "awg v1.0.20260618-2"\n'          > "$STUB/awg"
+# Версии заглушек ОБЯЗАНЫ совпадать с пинами install.sh. Иначе раздел 12 ниже
+# («не выдаётся X → X») становится пустой зеленью: он ищет строку с двумя
+# одинаковыми версиями, а при расхождении такая строка не появится никогда —
+# проверка пройдёт, не проверив ничего. Уже случалось: заглушки остались на
+# серии 3.0/1.0, когда пины уехали на 3.1.
+printf '#!/bin/sh\necho "amneziawg-go v3.1.20260828"\n'   > "$STUB/amneziawg-go"
+printf '#!/bin/sh\necho "awg v3.1.20260812"\n'            > "$STUB/awg"
 printf '#!/bin/sh\nexit 0\n'                              > "$STUB/awg-quick"
 chmod +x "$STUB"/*
 export PATH="$STUB:$PATH"
@@ -386,7 +391,7 @@ fi
 D4="$WORK/nosrc"; mk_stand "$D4" 23 1; rm -rf "$D4/src/amneziawg-tools"
 out="$(plan "$D4")"
 inc "без исходников утилит сказано про сборку" "$out" "утилиты amneziawg-tools: сборка из исходников"
-noinc "и не выдаётся «X → X»" "$out" "v1.0.20260618-2 → v1.0.20260618-2"
+noinc "и не выдаётся «X → X»" "$out" "v3.1.20260812 → v3.1.20260812"
 
 printf '\n'
 [ "$fail" = 0 ] && echo "═══ ВСЁ ЗЕЛЁНОЕ ═══" || echo "═══ ЕСТЬ ПАДЕНИЯ ═══"

@@ -54,7 +54,7 @@
 
 | Что мешает | Состояние |
 |---|---|
-| [#215](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/issues/215) | Хендшейк проходит, трафик не идёт. Окно регрессии — ровно переход 3.0 → 3.1. Открыт с 15 августа; 12 сентября воспроизведён на **самом свежем** теге `v3.1.20260906`. |
+| [#215](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/issues/215) | Хендшейк проходит, трафик не идёт; заведён 15 августа на переход `ce16310` → `4680320` с Keenetic-клиентом. **Воспроизвести не удалось:** оба комментария в треде — наши, 24 августа на сходной машине и 7 октября расширенным прогоном. Тега `v3.1.20260906` в issue нет вовсе — прежняя строка «12 сентября воспроизведён на самом свежем теге» не подтверждается первоисточником и убрана. |
 | [#222](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/issues/222) | Ядерный клиент не сходится с сервером на `amneziawg-go`, если задан `HeaderProtectionKey`. |
 | [#225](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/issues/225) | Переполнение кучи при `Jmin > Jmax`, use-after-free на ispec, `ContentPaddingAddition` считается от неверного потолка. |
 | [#226](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/issues/226) | Длинные транспортные пакеты уходят в проверки хендшейка и молча теряются. |
@@ -62,13 +62,21 @@
 | [#228](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/issues/228) | `wg_get_device_dump` зацикливается, если первый пир не влез в сообщение. |
 | [#233](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/issues/233) | Размеры `<r>` / `<rc>` / `<rd>` разбираются, но не проверяются — это наш синтаксис `I1`/`I2`. |
 | [#253](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/issues/253) | `down_read()` в атомарном контексте на пути header protection: «BUG: sleeping function called from invalid context». |
-| Нет чистого тега | Серия 3.0 кончается на `v3.0.20260805`, всё новее — уже 3.1 с регрессией #215. |
+| Состояние issue ≠ состояние кода | Мейнтейнеры влили #213, #217, #223, #224 и #232 (12 августа — 6 сентября), но перечисленные выше issue не закрыли. Поэтому «открыта» здесь не означает «не починено»: состояние надо смотреть живым `awg-upstream-check`, а не этой таблицей. |
 
-Проект использует `HeaderProtectionKey`, `ContentPaddingAddition`, все четыре диапазона таймеров и размеченные `I1`/`I2` — под вопросом каждый параметр, ради которого слой 3.0 и существует. 14 сентября сторонний участник выложил 16 pull request, чинящих пять из восьми; все висят без ревью.
+Проект использует `HeaderProtectionKey`, `ContentPaddingAddition`, все четыре диапазона таймеров и размеченные `I1`/`I2` — под вопросом каждый параметр, ради которого слой 3.0 и существует.
+
+Утверждение «мейнтейнеры не отвечают», стоявшее здесь раньше, **неверно** и убрано. На 5 ноября 2026 в репозитории 48 открытых pull request и 52 влитых за всё время, а #232 влит мейнтейнером `ygurov` 6 сентября — и его merge-коммит `4569c4c` и есть текущий HEAD `master`. Влитые правки попали ровно в перечисленные классы дефектов: `is_keepalive` после передачи skb (#213), `header_protection.lock` и `down_write` в `set_key` (#217), `DisableCookies` против underload (#223), `RandomPaddingAddition` против окна UDP (#224), random trailers у `I1`–`I5` (#232).
 
 Про [amnezia-client #3043](https://github.com/amnezia-vpn/amnezia-client/issues/3043), на которую здесь раньше ссылались как на доказательство: она открыта, но она про **3.1**, а не про 3.0; «userspace и ядро ведут себя одинаково» — слова репортёра, мейнтейнерами не подтверждённые; в треде появились две конкурирующие внеядерные причины — зашитый MTU 1376 в десктопном клиенте (#3064) и умолчания установщика с пустым `I1` (#3082). Как основание она не годится.
 
-Поэтому проект держится **серии 3.0** и датапаса `amneziawg-go`, пин — `v3.0.20260805`. Флаги `--kmod3` и `--no-kmod3` **отключены** и выходят с кодом 2: ветка `feat/awg3`, из которой они собирали, удалена апстримом после мержа.
+Здесь важно не склеить два разных решения.
+
+**Серия апстрима — 3.1** (решение владельца от 5 ноября 2026). Пины: `amneziawg-go v3.1.20260828`, `amneziawg-tools v3.1.20260812`, kernel-модуль `v3.1.20260906`. Почему именно эти теги и чем переход безопасен для кодировки netlink — в комментариях `install.sh` над каждым пином.
+
+**Слой 3.0 при этом остаётся на userspace-датапасе `amneziawg-go`**, и переезд его *в ядро* отложен по причинам из таблицы выше. Выбор серии и выбор датапаса — разные вопросы, и один не следует из другого. Флаги `--kmod3` и `--no-kmod3` **отключены** и выходят с кодом 2: ветка `feat/awg3`, из которой они собирали, удалена апстримом после мержа.
+
+Отдельно, и к серии отношения не имеет: на ядрах, куда Ubuntu бэкпортировала новую сигнатуру `setup_udp_tunnel_sock`, не собирается **ни одна** серия — у 3.0 старая форма неверна сама, у 3.1 её делает неверной версионный макрос в `compat/compat.h`. Это [#259](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/issues/259), лечится только проверкой по сигнатуре ([#218](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module/pull/218), открыт с 17 августа и не влит), и у нас такой проверки пока нет.
 
 Формат конфигов к переезду уже готов: ключ header protection в base64 внутри `.conf`, диапазоны вида `118-134`, ChaCha20 с 32-байтным ключом и 12-байтным nonce. **Перевыпускать клиентов не придётся** — поменяется только датапас на сервере.
 
@@ -396,9 +404,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/blindtechnique/awg3/main/ins
   Изменится:
     ! код в /opt/awg3, юниты systemd, симлинки, бот
     ! пакеты: apt-get update и доустановка сборочных зависимостей
-    ! утилиты amneziawg-tools: не трогаются (v1.0.20260618-2)
+    ! утилиты amneziawg-tools: не трогаются (v3.1.20260812)
     ! kernel-модуль: не трогается (ревизия не помечена)
-    ! датапас amneziawg-go: не трогается (v3.0.20260805)
+    ! датапас amneziawg-go: не трогается (v3.1.20260828)
     ! интерфейсы гасятся и поднимаются заново — связь прервётся дважды:
       сначала это делает awg-obfuscation.sh, затем enable_units;
       сколько займёт весь прогон, заранее не известно — между ними
@@ -519,9 +527,9 @@ SIGPIPE. Такие места не ловятся чтением кода, по
 
 ## На чём основано
 
-- [amnezia-vpn/amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go) — userspace-датапас, на нём работает слой 3.0. Пин: `v3.0.20260805`.
-- [amnezia-vpn/amneziawg-linux-kernel-module](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module) — kernel-модуль для слоя 2.0. Пин: `v3.0.20260805`, собирается только когда его ещё нет или обновилось ядро.
-- [amnezia-vpn/amneziawg-tools](https://github.com/amnezia-vpn/amneziawg-tools) — утилиты `awg` и `awg-quick`. Пин: `v1.0.20260618-2`.
+- [amnezia-vpn/amneziawg-go](https://github.com/amnezia-vpn/amneziawg-go) — userspace-датапас, на нём работает слой 3.0. Пин: `v3.1.20260828` (`b5928ef`) — ровно тот go, против которого проверялся влитый PR #232.
+- [amnezia-vpn/amneziawg-linux-kernel-module](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module) — kernel-модуль для слоя 2.0. Пин: `v3.1.20260906` (`4569c4c`, он же HEAD `master`), собирается только когда его ещё нет или обновилось ядро.
+- [amnezia-vpn/amneziawg-tools](https://github.com/amnezia-vpn/amneziawg-tools) — утилиты `awg` и `awg-quick`. Пин: `v3.1.20260812` (`ee0f0a9`) — то же, что отдаёт PPA Amnezia.
 - [amnezia-vpn/amnezia-client](https://github.com/amnezia-vpn/amnezia-client) — клиентское приложение, под формат которого собираются ссылки `vpn://`.
 
 ## История изменений
