@@ -132,6 +132,8 @@ run "модуль: «не собрался» и «собран не под эт�
     bash tests/test_kmod_kernel.sh
 run "модуль через DKMS: порядок сборки, чужая запись, уборка" \
     bash tests/test_kmod_dkms.sh
+run "патч сигнатуры setup_udp_tunnel_sock: порядок, громкость отказа, идемпотентность" \
+    bash tests/test_kmod_udp_sig.sh
 
 head_ "Диагностика"
 run "слой 3.0: «ключа нет» отличается от «спросить не удалось»" \
