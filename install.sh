@@ -483,11 +483,7 @@ install_kmod() {
         modprobe amneziawg 2>/dev/null || true
         return 0
     fi
-    # Сообщение говорило «сборка DKMS», хотя ниже идёт обычный make + make install
-    # и dkms о модуле ничего не знает. Из-за этого диагностика советовала смотреть
-    # `dkms status`, который всегда пуст. Пакет dkms ставим дальше по инерции —
-    # он безвреден и пригодится, если сборку когда-нибудь переведут на него.
-    log "kernel-модуль amneziawg${want:+ ($want)}: сборка из исходников…"
+    log "kernel-модуль amneziawg${want:+ ($want)}: сборка через DKMS…"
     export DEBIAN_FRONTEND=noninteractive
     # Метапакет заголовков ставим вместе с версионным. Версионный закрывает
     # только сегодняшнюю сборку; метапакет тянет заголовки за каждым новым
@@ -516,13 +512,71 @@ install_kmod() {
         "$SRC/amneziawg-linux-kernel-module" || {
         err "не удалось получить kernel-модуль @ $src_ref"; return 1; }
 
-    # КОМПИЛИРУЕМ ДО того, как что-либо гасим. Раньше интерфейсы опускались и
-    # делался rmmod ещё до make, и любой отказ сборки (GCC 14, свежее ядро,
-    # отсутствие заголовков) оставлял слой 2.0 лежать, а систему — без модуля.
-    make -s -C "$SRC/amneziawg-linux-kernel-module/src" >/dev/null || {
-        err "модуль не собрался — интерфейсы не трогаю, слой 2.0 продолжает работать"
+    # ── регистрация в DKMS ──────────────────────────────────────────────────
+    # Раньше здесь были обычные `make` и `make install`, и dkms о модуле не знал
+    # ничего. Из этого следовало главное: при обновлении ядра модуль НЕ
+    # пересобирался — ни сам, ни по подсказке. Ядро приезжало с обновлением,
+    # сервер перезагружался, `modinfo amneziawg` переставал его находить, и слой
+    # 2.0 ложился целиком, потому что это kernel-модуль. Наблюдалось на боевом
+    # сервере родственного слоя: модуль собран для трёх прежних ядер, загружено
+    # четвёртое, оба юнита failed, 62 клиента без связи.
+    #
+    # Апстрим кладёт в src/ готовый dkms.conf с AUTOINSTALL=yes — ровно то, что
+    # заставляет DKMS пересобирать модуль при установке каждого нового ядра.
+    # Поэтому мы его не придумываем, а берём как есть: PACKAGE_NAME и
+    # PACKAGE_VERSION читаются из него, а не задаются здесь.
+    local ksrc="$SRC/amneziawg-linux-kernel-module/src"
+    [ -f "$ksrc/dkms.conf" ] || {
+        err "в исходниках модуля ($src_ref) нет src/dkms.conf — апстрим его убрал"
+        err "Сборка через DKMS невозможна: без него модуль не будет пересобираться на новых ядрах."
+        return 1; }
+    local kver
+    kver="$(sed -n 's/^PACKAGE_VERSION="\{0,1\}\([^"]*\)"\{0,1\}/\1/p' "$ksrc/dkms.conf" | head -1)"
+    [ -n "$kver" ] || { err "не прочитать PACKAGE_VERSION из $ksrc/dkms.conf"; return 1; }
+    local dsrc="/usr/src/amneziawg-$kver"
+    local dmark="$dsrc/.awg3-owned"
+
+    # Чужая регистрация того же имени и версии — это пакет amneziawg-dkms из
+    # репозитория дистрибутива. Два источника одного amneziawg.ko молча
+    # перезаписывали бы друг друга при каждой пересборке ядра, и понять, чей
+    # модуль загружен, было бы нельзя. Поэтому отказываемся вслух и называем
+    # выбор, вместо того чтобы решать за владельца.
+    if [ -d "$dsrc" ] && [ ! -f "$dmark" ]; then
+        err "DKMS уже знает amneziawg/$kver, и исходники в $dsrc не наши."
+        err "Похоже, установлен пакет amneziawg-dkms из репозитория дистрибутива."
+        err "Выбери одно:"
+        err "  • оставить пакет дистрибутива и не собирать свой: AWG_KMOD_REF= (пусто)"
+        err "  • убрать пакет:  apt-get remove amneziawg-dkms  — и повторить установку"
         return 1
-    }
+    fi
+    # Своя прежняя регистрация снимается: dkms add на занятую версию
+    # отказывает, а пересборка на том же PACKAGE_VERSION — штатный случай
+    # (апстрим держит версию константой «1.0.0» для всех ревизий).
+    if [ -f "$dmark" ]; then
+        dkms remove -m amneziawg -v "$kver" --all >/dev/null 2>&1 || true
+        rm -rf "$dsrc"
+    fi
+    mkdir -p "$dsrc"
+    cp -a "$ksrc/." "$dsrc/" || { err "не скопировать исходники модуля в $dsrc"; return 1; }
+    : > "$dmark"
+    dkms add -m amneziawg -v "$kver" >/dev/null 2>&1 || {
+        err "dkms add amneziawg/$kver не прошёл"; rm -rf "$dsrc"; return 1; }
+
+    # КОМПИЛИРУЕМ ДО того, как что-либо гасим. Раньше интерфейсы опускались и
+    # делался rmmod ещё до сборки, и любой отказ (GCC 14, свежее ядро,
+    # переехавший API вроде setup_udp_tunnel_sock) оставлял слой 2.0 лежать, а
+    # систему — без модуля. `dkms build` именно собирает, ничего не устанавливая,
+    # поэтому свойство сохраняется в точности.
+    if ! dkms build -m amneziawg -v "$kver" -k "$(uname -r)" >/dev/null 2>&1; then
+        err "модуль не собрался — интерфейсы не трогаю, слой 2.0 продолжает работать"
+        err "Лог сборки: /var/lib/dkms/amneziawg/$kver/build/make.log"
+        # Регистрацию снимаем: оставленная запись без собранного модуля заставила
+        # бы DKMS пытаться собрать её при каждом обновлении ядра и каждый раз
+        # падать, засоряя вывод apt.
+        dkms remove -m amneziawg -v "$kver" --all >/dev/null 2>&1 || true
+        rm -rf "$dsrc"
+        return 1
+    fi
 
     # Только теперь подменяем: пока модуль загружен, rmmod не сработает при живом
     # интерфейсе, а в памяти останется прежняя версия — и разойдётся с утилитами
@@ -565,8 +619,8 @@ install_kmod() {
             exit 1
         fi
     fi
-    make -s -C "$SRC/amneziawg-linux-kernel-module/src" install >/dev/null || {
-        err "установка модуля не удалась — слой 2.0 недоступен"
+    dkms install -m amneziawg -v "$kver" -k "$(uname -r)" >/dev/null 2>&1 || {
+        err "dkms install amneziawg/$kver не прошёл — слой 2.0 недоступен"
         return 1
     }
     depmod -a || true
@@ -1269,6 +1323,19 @@ uninstall_all() {
           /usr/share/bash-completion/completions/awg-quick 2>/dev/null || true
     rm -f /usr/share/man/man8/awg.8* /usr/share/man/man8/awg-quick.8* 2>/dev/null || true
     modprobe -r amneziawg 2>/dev/null || true
+    # DKMS-регистрация модуля. Снимаем только СВОЮ — ту, рядом с которой лежит
+    # наша метка, — чтобы не тронуть пакет amneziawg-dkms из репозитория
+    # дистрибутива, если он на этой машине когда-то появился. Без этого записи
+    # остаются в `dkms status`, собранные .ko — во всех /lib/modules, и система
+    # продолжает грузить наш модуль после удаления слоя. Прежняя сборка через
+    # `make install` не убиралась вообще: .ko оставался в /lib/modules навсегда.
+    for d in /usr/src/amneziawg-*; do
+        [ -f "$d/.awg3-owned" ] || continue
+        v="${d##*/amneziawg-}"
+        dkms remove -m amneziawg -v "$v" --all >/dev/null 2>&1 || true
+        rm -rf "$d"
+    done
+    depmod -a 2>/dev/null || true
     rm -rf /root/.cache/go-build /root/go 2>/dev/null || true
     log "✅ Удалено. Go и системные пакеты (git, make, gcc) остались — они общего назначения."
 }
@@ -1347,13 +1414,28 @@ plan_clients() {  # plan_clients <сервис…> → сколько конфи
 # и install_tools сравнивают версию бинарника с пином. Все три вопроса
 # read-only, и врать они не умеют.
 plan_kmod() {
-    modinfo amneziawg >/dev/null 2>&1 || { echo "будет собран (модуля в системе нет)"; return 0; }
+    modinfo amneziawg >/dev/null 2>&1 || { echo "будет собран через DKMS (модуля в системе нет)"; return 0; }
     local have=""
     [ -f "$KMOD_STAMP" ] && have="$(cut -f1 "$KMOD_STAMP" 2>/dev/null || true)"
+    # Про DKMS говорим и тогда, когда пересборки не будет: на сервере со сборкой
+    # от прежних версий установщика модуль в DKMS не зарегистрирован, и «не
+    # трогается» означало бы «и на новом ядре не пересоберётся». Это надо видеть
+    # в плане, а не узнавать после перезагрузки.
+    # Без трубы. `dkms status | grep -q` под pipefail отдаёт 141: grep выходит
+    # по первому совпадению, dkms продолжает писать и получает SIGPIPE. 141 ≠ 0,
+    # то есть `if !` сработал бы ровно наоборот — план сообщал бы «не
+    # зарегистрирован» именно там, где регистрация есть. Читаем в переменную.
+    # Якорь не ^: dkms печатает перед списком строки «Deprecated feature: …».
+    local dkms_note="" dkms_list=""
+    dkms_list="$(dkms status 2>/dev/null || true)"
+    case "$dkms_list" in
+        amneziawg[,/]*|*$'\n'amneziawg[,/]*) ;;
+        *) dkms_note=", НЕ зарегистрирован в DKMS — на новом ядре не пересоберётся" ;;
+    esac
     if [ -z "$AWG_KMOD_REF" ] || [ "$AWG_KMOD_REF" = "$have" ]; then
-        echo "не трогается (${have:-ревизия не помечена})"
+        echo "не трогается (${have:-ревизия не помечена})$dkms_note"
     else
-        echo "ПЕРЕСБОРКА ${have:-?} → $AWG_KMOD_REF, интерфейсы будут погашены"
+        echo "ПЕРЕСБОРКА через DKMS ${have:-?} → $AWG_KMOD_REF, интерфейсы будут погашены"
     fi
 }
 
