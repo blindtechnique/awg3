@@ -489,7 +489,17 @@ install_kmod() {
     # он безвреден и пригодится, если сборку когда-нибудь переведут на него.
     log "kernel-модуль amneziawg${want:+ ($want)}: сборка из исходников…"
     export DEBIAN_FRONTEND=noninteractive
-    apt-get install -y -qq dkms "linux-headers-$(uname -r)" build-essential >/dev/null 2>&1 || true
+    # Метапакет заголовков ставим вместе с версионным. Версионный закрывает
+    # только сегодняшнюю сборку; метапакет тянет заголовки за каждым новым
+    # ядром — без него после обновления ядра собрать модуль будет нечем, и
+    # пересборка (которая здесь нужна ВСЕГДА, см. ниже) упадёт на отсутствии
+    # заголовков вместо того, чтобы просто пройти.
+    apt-get install -y -qq dkms "linux-headers-$(uname -r)" linux-headers-generic \
+        build-essential >/dev/null 2>&1 \
+        || apt-get install -y -qq dkms "linux-headers-$(uname -r)" linux-headers-amd64 \
+            build-essential >/dev/null 2>&1 \
+        || apt-get install -y -qq dkms "linux-headers-$(uname -r)" build-essential >/dev/null 2>&1 \
+        || true
     [ -d "/lib/modules/$(uname -r)/build" ] || {
         err "нет заголовков ядра для $(uname -r) — собирать модуль нечем"
         err "apt-get install linux-headers-\$(uname -r)"
