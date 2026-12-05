@@ -68,7 +68,10 @@ def replace(stack, path, data, mode=0o600):
         stack.callback(atomic, path, path.read_bytes(), path.stat().st_mode & 0o777)
     else:
         stack.callback(path.unlink, missing_ok=True)
-    atomic(path, data, mode)
+    if data is None:
+        path.unlink(missing_ok=True)
+    else:
+        atomic(path, data, mode)
 
 
 def settings(prefix, iface, port, net):

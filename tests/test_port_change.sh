@@ -198,12 +198,12 @@ EOF
     # Подставной экспортёр: отмечает, что его позвали, и кладёт QR рядом.
     cat > "$D/opt/awg-export.py" <<'EXEOF'
 import sys, os
-conf = sys.argv[1]
-name, outdir = "", "."
-for i, a in enumerate(sys.argv):
-    if a == "--name": name = sys.argv[i + 1]
-    if a == "--outdir": outdir = sys.argv[i + 1]
-open(os.path.join(outdir, name + ".png"), "w").write("png")
+assert sys.argv[1] == "--publish"
+conf = sys.argv[2]
+name = os.path.basename(conf)[:-len("-am.conf")]
+outdir = os.path.dirname(conf)
+open(conf, "w").write(sys.stdin.read())
+open(os.path.join(outdir, name + ".conf.png"), "w").write("png")
 open(os.path.join(outdir, name + ".vpn"), "w").write("vpn://x")
 open(os.path.join(os.path.dirname(conf), ".export-calls"), "a").write(name + "\n")
 EXEOF
@@ -235,7 +235,7 @@ grep -q '^ListenPort = 41999$' "$D/etc/awg3.conf" && ok "серверный ко
 [ "$(ep_of bob)" = "vpn.example.com:41999" ] && ok "и у bob тоже" || bad "bob отстал" "«$(ep_of bob)»"
 grep -q '^PORT2=.36196.$' "$D/etc/services.env" && ok "порт другого слоя не тронут" \
     || bad "задет порт слоя 2.0" "$(grep PORT2 "$D/etc/services.env")"
-[ -f "$D/opt/clients/awg3/awg3-alice.png" ] && ok "QR и vpn:// пересобраны" \
+[ -f "$D/opt/clients/awg3/awg3-alice.conf.png" ] && ok "QR и vpn:// пересобраны" \
     || bad "QR не пересобран" "человек получил бы картинку со старым портом"
 case "$OUT" in
     *"заново скачать"*) ok "и сказано, что клиентам нужен переимпорт" ;;

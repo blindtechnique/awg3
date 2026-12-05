@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # awg-client.sh — клиенты AmneziaWG.
 #
+#   awg-client activate NAME SERVICE    повторить применение сохранённого ключа
+#   awg-client repair-exports            пересобрать ссылки и QR из .conf
 #   awg-client add  <имя> [awg2|awg3|awg31] [--ttl 2h] [--client-preset default|testa|testb|testc]   создать (conf + QR + vpn://)
 #   awg-client del  <имя> [awg2|awg3|awg31]              удалить
 #   awg-client list [awg2|awg3|awg31]                    список
@@ -203,6 +205,15 @@ valid_name() {
     [[ -n "$1" && "$1" != */* && "$1" != *[[:cntrl:]]* && "$1" != *'[Peer]'* ]]
 }
 
+activate_saved() {
+    local name="$1" svc="$2"
+    valid_name "$name" || die "Недопустимое имя клиента"
+    resolve_service "$svc"
+    svc="$SVC"
+    python3 "$STATE_TOOL" activate "$CLIENT_DIR/$svc/$svc-$name-am.conf" "$SERVER_CONF" "$IFACE" "$EXPIRY_FILE" "$name" "$svc" \
+        || die "Активация не подтверждена. Проверьте интерфейс и повторите команду awg-client activate $name $svc"
+}
+
 add_client() {
     local name="$1" svc="${2:-}" ttl="${3:-}"
     valid_name "$name" || die "Недопустимое имя клиента"
@@ -249,7 +260,7 @@ add_client() {
     chmod 700 "$CLIENT_DIR" "$outdir"
     [ -n "$cpub" ] || die "Пустой ключ клиента"
     python3 "$STATE_TOOL" expiry "$EXPIRY_FILE" "$name" "$SVC" "$when"
-    if ! python3 "$STATE_TOOL" write "$conf" <<EOF
+    if ! "$PY" "$EXPORT" --publish "$conf" <<EOF
 [Interface]
 PrivateKey = ${cpriv}
 Address = ${cip}/32
@@ -277,28 +288,19 @@ PresharedKey = ${cpsk}
 AllowedIPs = ${cip}/32
 EOF
     then
-        rm -f "$conf"
+        local stem="${conf%-am.conf}"
+        rm -f "$conf" "$stem.vpn" "$stem.conf.png" "$stem.vpn.png"
         python3 "$STATE_TOOL" expiry "$EXPIRY_FILE" "$name" "$SVC" ""
         die "Не удалось записать peer"
     fi
-    awg set "$IFACE" peer "$cpub" preshared-key <(printf '%s' "$cpsk") \
-        allowed-ips "${cip}/32" 2>/dev/null || \
-        log "интерфейс не поднят — peer записан только в конфиг"
-
-    # QR (сырой conf) + ссылка vpn:// + QR ссылки
-    # stderr НЕ глушим: экспортёр объясняет там, почему не собрался QR —
-    # «не влезает в QR» и «нет segno/qrcode» лечатся по-разному, а с 2>&1
-    # обе причины выглядели одинаково молча.
-    "$PY" "$EXPORT" "$conf" --name "${SVC}-${name}" --outdir "$outdir" --all >/dev/null || \
-        log "экспортёр отработал с замечаниями (см. выше) — .conf на месте"
-
+    activate_saved "$name" "$SVC"
     log "клиент '$name' ($SVC)${note} создан:"
     log "  conf  : $conf"
     # Путь печатаем по факту наличия файла: QR может не собраться (конфиг не
     # влезает либо нет segno/qrcode), и обещание несуществующего файла отправляет
     # владельца искать его на диске вместо чтения предупреждения выше.
-    if [ -f "${outdir}/${SVC}-${name}.png" ]; then
-        log "  QR    : ${outdir}/${SVC}-${name}.png"
+    if [ -f "${outdir}/${SVC}-${name}.conf.png" ]; then
+        log "  QR    : ${outdir}/${SVC}-${name}.conf.png"
     else
         log "  QR    : (не создан — см. предупреждение экспортёра выше)"
     fi
@@ -347,7 +349,7 @@ del_client() {
     fi
     local base="${outdir}/${SVC}-$name"
     python3 "$STATE_TOOL" expiry "$EXPIRY_FILE" "$name" "$SVC" "" || return 1
-    rm -f "$base.png" "$base-vpn.png" "$base.vpn" "$conf" || return 1
+    python3 "$STATE_TOOL" remove-exports "$base" || return 1
     log "Клиент удалён"
 }
 
@@ -400,7 +402,7 @@ regen_all() {
             [ -f "$conf" ] || continue
             name="$(basename "$conf" | sed "s/^${svc}-//;s/-am.conf//")"
             before="$(md5sum "$conf" | cut -d" " -f1)"
-            python3 - "$conf" "$AWG_OBFUSCATION" "$(dirname "$STATE_TOOL")" <<'PY'
+            python3 - "$conf" "$AWG_OBFUSCATION" "$(dirname "$STATE_TOOL")" <<'PY' | "$PY" "$EXPORT" --publish "$conf"
 import sys
 path, block = sys.argv[1], sys.argv[2]
 txt = open(path, encoding="utf-8").read().splitlines()
@@ -436,16 +438,12 @@ for line in txt:
     if key in obf:
         continue
     out.append(line)
-# Preserve old files byte for byte when only the separator before the
-# obfuscation block differs. Clients only need a new file for real changes.
-if [line for line in out if line.strip()] != [line for line in txt if line.strip()]:
-    with open(path, "w", encoding="utf-8") as stream:
-        stream.write("\n".join(out) + "\n")
+if [x for x in out if x.strip()] == [x for x in txt if x.strip()]:
+    sys.stdout.buffer.write(open(path, "rb").read())
+else:
+    sys.stdout.write("\n".join(out) + "\n")
 PY
             after="$(md5sum "$conf" | cut -d" " -f1)"
-            "$PY" "$EXPORT" "$conf" --name "${svc}-${name}" \
-                --outdir "$(dirname "$conf")" --all >/dev/null \
-                || log "  QR не собран для $svc/$name (см. предупреждение выше)"
             if [ "$before" = "$after" ]; then
                 same=$((same+1))
             else
@@ -497,7 +495,7 @@ expire_check() {
 # Читающие команды (list, overview) оставлены без замка сознательно — иначе
 # бот вис бы на всё время восстановления.
 case "${1:-}" in
-    add|del|regen-all)
+    add|activate|repair-exports|del|regen-all)
         lock_wait 60 "изменение клиентов" \
             || die "занято другой операцией (восстановление? обфускация?) — повтори" ;;
     expire-check)
@@ -509,13 +507,23 @@ esac
 
 # A watchdog may be about to restore the previous roster after a crash.
 case "${1:-}" in
-    add|del|regen-all|expire-check)
+    add|activate|repair-exports|del|regen-all|expire-check)
         if [[ -f /var/lib/awg3-update/pending.json && ${AWG_RECOVERY_OWNER:-} != awg3 ]]; then
             die "Сначала завершите откат обновления AWG (awg3-update --recover)"
         fi ;;
 esac
 
 case "${1:-}" in
+    repair-exports|activate)
+        [ ! -e "$AWG_DIR/.restore-in-progress" ] && [ ! -e "$AWG_DIR/.migrate-in-progress" ] \
+            || die "Сначала завершите восстановление или миграцию" ;;
+esac
+
+case "${1:-}" in
+    repair-exports) "$PY" "$EXPORT" --repair-tree "$CLIENT_DIR" ;;
+    activate)
+        [ "$#" = 3 ] || die "awg-client activate NAME SERVICE"
+        activate_saved "$2" "$3" ;;
     add)
         [ $# -ge 2 ] || die "укажи имя: add <имя> [awg2|awg3|awg31] [--ttl 2h] [--client-preset default|testa|testb|testc]"
         name="$2"; svc=""; ttl=""; preset=""

@@ -1,3 +1,4 @@
+from peer_stub import PEER
 import importlib.util
 import json
 import os
@@ -16,6 +17,16 @@ import parallel31 as p
 
 
 class Independent(unittest.TestCase):
+    def test_crypto_failure_precedes_partial_deployment(self):
+        dest = Path("/opt/awg3")
+        with patch.object(p.client_testa, "ensure_crypto", side_effect=RuntimeError("missing crypto")), \
+                patch.object(p, "replace") as write:
+            for action, args in ((p.deploy, (None, dest, self.d)),
+                                 (p.refresh_client_tools, (dest, None))):
+                with self.assertRaisesRegex(RuntimeError, "missing crypto"):
+                    action(*args)
+            write.assert_not_called()
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -221,7 +232,7 @@ esac''',
   *) echo '[]' ;;
 esac''',
             "ss": "exit 0", "iptables": "exit 0",
-            "awg": '''if [ "$1" = show ]; then . "./$2.env"; echo "$PORT"; else echo sample; fi''',
+            "awg": PEER + '''if [ "$1" = show ]; then . "./$2.env"; echo "$PORT"; else echo sample; fi''',
         }.items():
             stub = self.d / name
             stub.write_text("#!/bin/sh\n" + body + "\n")
@@ -324,7 +335,7 @@ esac''',
         (self.d / "obfuscation.env").write_text("AWG_Jc=4\n")
         (self.dest / "clients/awg2/awg2-new-am.conf").unlink()
         stub = self.d / "awg"
-        stub.write_text("#!/bin/sh\necho sample\n")
+        stub.write_text("#!/bin/sh\n" + PEER + "echo sample\n")
         stub.chmod(0o700)
         client = self.d / "client"
         (client.parent / "awg_state.py").write_bytes((ROOT / "bin/awg_state.py").read_bytes())
@@ -352,7 +363,7 @@ esac''',
                 self.assertEqual(last["Jc"], "0")
                 self.assertIn("I1 = " + last["I1"], conf.read_text().splitlines())
             if importlib.util.find_spec("segno"):
-                for ext, payload in ((".png", conf.read_text()), ("-vpn.png", uri)):
+                for ext, payload in ((".conf.png", conf.read_text()), (".vpn.png", uri)):
                     image = conf.with_name(base + ext)
                     if len(payload.encode()) > 2953:  # QR version 40-L byte capacity
                         self.assertFalse(image.exists())
@@ -496,7 +507,7 @@ esac''',
         self.assertIn("10.29.12", self.services.read_text())
         for name in ("systemctl", "ip", "awg"):
             stub = self.d / name
-            stub.write_text("#!/bin/sh\n" + ("echo sample" if name == "awg" else "exit 1") + "\n")
+            stub.write_text("#!/bin/sh\n" + (PEER + "echo sample" if name == "awg" else "exit 1") + "\n")
             stub.chmod(0o700)
         env = dict(os.environ, AWG_DIR=str(self.d), AWG_LOCK=str(self.d / "lock"),
                    PATH=str(self.d) + ":" + os.environ["PATH"])

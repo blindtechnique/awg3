@@ -1579,6 +1579,9 @@ do_update() {
             y|yes|д|да) exec python3 -B "$REPO_DIR/bin/parallel31.py" --add31 ;;
         esac
     fi
+    if [ "${LAYER2:-0}" = 1 ]; then
+        python3 "$REPO_DIR/patches/kmod-udp-tunnel-sig.py" --install-dkms || return 1
+    fi
     deploy_files
     setup_stats
     if [ -f /etc/systemd/system/awg-bot.service ]; then refresh_bot; fi
@@ -2088,6 +2091,7 @@ main() {
     fi
     install_tools
     if [ "$LAYER2" = 1 ]; then
+        python3 "$REPO_DIR/patches/kmod-udp-tunnel-sig.py" --install-dkms || return 1
         install_kmod || {
             err "модуль не собрался — слой 2.0 в этом прогоне не поднимается"
             LAYER2=0

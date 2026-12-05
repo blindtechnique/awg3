@@ -118,14 +118,15 @@ class Profiles(unittest.TestCase):
             folder = self.d / "clients" / layer
             folder.mkdir(parents=True)
             (folder / f"{layer}-ann-am.conf").write_text(CLIENT.format(""))
-        self.stub("awg", 'case "$1" in genkey|genpsk|pubkey) echo sample ;; esac')
+        from peer_stub import PEER
+        self.stub("awg", PEER + 'case "$1" in genkey|genpsk|pubkey) echo sample ;; esac')
         self.shell("client", "add", "new", "awg3")
         new = folder / "awg3-new-am.conf"
         self.assertIn("RandomTrailers = on", new.read_text())
         self.assertIn("DisableCookies = off", new.read_text())
         self.assertEqual(selftest.check(str(new)), [])
         if importlib.util.find_spec("segno"):
-            for suffix in (".png", "-vpn.png"):
+            for suffix in (".conf.png", ".vpn.png"):
                 self.assertTrue((folder / ("awg3-new" + suffix)).read_bytes().startswith(b"\x89PNG"))
         conf = folder / "awg3-ann-am.conf"
         self.shell("client", "regen-all", "awg3")

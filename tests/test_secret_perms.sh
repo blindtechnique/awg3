@@ -28,14 +28,14 @@ if [ -z "$AC" ]; then
     bad "не нашли add_client" "мерить нечего"
 else
     n_umask="$(printf '%s\n' "$AC" | grep -n 'umask 077'      | head -1 | cut -d: -f1)"
-    n_conf="$( printf '%s\n' "$AC" | grep -n 'write "$conf"'  | head -1 | cut -d: -f1)"
+    n_conf="$( printf '%s\n' "$AC" | grep -n -- '--publish "$conf"'  | head -1 | cut -d: -f1)"
     if [ -n "$n_umask" ] && [ -n "$n_conf" ] && [ "$n_umask" -lt "$n_conf" ]; then
         ok "umask 077 стоит до записи профиля"
     else
         bad "umask 077 не предшествует записи профиля" \
             "профиль родится 0644 — приватный ключ клиента прочтёт любой локальный пользователь"
     fi
-    printf '%s\n' "$AC" | grep -q 'write "$conf"' \
+    printf '%s\n' "$AC" | grep -q -- '--publish "$conf"' \
         && ok "и профиль записан через закрытый временный файл" \
         || bad "нет атомарной записи профиля" "umask не спасает при перезаписи поверх существующего файла"
 fi

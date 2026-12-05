@@ -241,13 +241,11 @@ do_set() {  # do_set <слой> <порт|auto> [--force]
         # Хост сохраняем как есть: там может быть и домен, и IPv6 в скобках.
         host="${ep%:*}"
         if [ "$ep" = "${host}:${want}" ]; then continue; fi
-        set_value "$conf" "s#^Endpoint *=.*#Endpoint = ${host}:${want}#" \
-            "^Endpoint = ${host}:${want}$"
-        # QR и vpn:// несут тот же Endpoint — без пересборки человек получил бы
-        # свежий .conf и картинку со старым портом.
-        if ! "$PY" "$EXPORT" "$conf" --name "${SVC}-${name}" --outdir "$dir" --all >/dev/null 2>&1; then
-            err "$name: конфиг переписан, а QR и vpn:// пересобрать не удалось"
+        if ! sed "s#^Endpoint *=.*#Endpoint = ${host}:${want}#" "$conf" |
+            "$PY" "$EXPORT" --publish "$conf"; then
+            err "$name: комплект не обновлён, повторите команду"
             broken=$((broken + 1))
+            continue
         fi
         fixed=$((fixed + 1))
     done
