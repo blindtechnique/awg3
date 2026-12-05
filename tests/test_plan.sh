@@ -33,7 +33,7 @@ printf '#!/bin/sh\nexit 0\n'                              > "$STUB/modinfo"
 # одинаковыми версиями, а при расхождении такая строка не появится никогда —
 # проверка пройдёт, не проверив ничего. Уже случалось: заглушки остались на
 # серии 3.0/1.0, когда пины уехали на 3.1.
-printf '#!/bin/sh\necho "amneziawg-go v3.1.20260828"\n'   > "$STUB/amneziawg-go"
+printf '#!/bin/sh\necho "amneziawg-go v3.1.20261116"\n'   > "$STUB/amneziawg-go"
 printf '#!/bin/sh\necho "awg v3.1.20260812"\n'            > "$STUB/awg"
 printf '#!/bin/sh\nexit 0\n'                              > "$STUB/awg-quick"
 chmod +x "$STUB"/*
@@ -204,8 +204,8 @@ head_ "5г. Добавление 3.0 к работающему 2.0 стоит к
 # obf_mode при RECONFIGURE=1 отдаёт --apply для каждого. Умолчать об этом —
 # отправить владельца отключать всех, не сказав ему об этом.
 out="$(plan "$D2" --reconfigure --awg both)"
-inc "профиль 3.0 будет создан"    "$out" "профиль обфускации 3.0 — НОВЫЙ"
-inc "сказано, что слой новый"     "$out" "слой 3.0 добавляется к существующей установке"
+inc "профиль 3.1 будет создан"    "$out" "профиль обфускации 3.1 — НОВЫЙ"
+inc "сказано, что слой новый"     "$out" "слой 3.1 добавляется к существующей установке"
 inc "но и профиль 2.0 новый"      "$out" "профиль обфускации 2.0 — НОВЫЙ"
 inc "и клиенты 2.0 названы"       "$out" "конфиги клиентов 2.0: 4 — все перестанут подключаться"
 noinc "ложного успокоения нет"    "$out" "слой 2.0 при этом не затрагивается"
@@ -373,6 +373,21 @@ if sed -n '/^main()/,/^}/p' install.sh | grep -q 'plan_entry || exit'; then
     ok "plan_entry вызывается так, что exit ниже достижим"
 else
     bad "после plan_entry стоит недостижимый exit"
+fi
+
+head_ "Опции 3.1 меняют только новый профиль"
+fresh="$WORK/fresh31"; mk_stand "$fresh" none
+inc "новый awg3 по умолчанию 3.1" "$(plan "$fresh" --awg 3.1 --host vpn.example.org)" "RandomTrailers=on   DisableCookies=on"
+out31="$(plan "$fresh" --awg both --awg31 --disable-cookies off --host vpn.example.org)"
+inc "явный выбор виден в плане" "$out31" "RandomTrailers=on   DisableCookies=off"
+for args in "--awg 2 --awg31" "--update --awg31" "--awg 3 --random-trailers yes"; do
+    # shellcheck disable=SC2086
+    if plan "$fresh" $args >/dev/null; then bad "приняты $args" "ожидался отказ"; else ok "отклонены $args"; fi
+done
+if plan "$D" --reconfigure --awg both --awg31 >/dev/null; then
+    bad "разрешена перезапись действующего профиля" "ожидался отказ"
+else
+    ok "существующий профиль защищён"
 fi
 
 head_ "12. Проверки апстрима повторяют условия сборщиков"

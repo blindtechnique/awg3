@@ -80,16 +80,16 @@ echo "── Ключ на интерфейсе есть, а профиль ег
 echo "   (застрявший .v3 от прежнего профиля — не подключается никто)"
 o="$(run nohpk router key)"
 chk "router с чужим ключом" "$o" \
-    "bad|на интерфейсе есть header protection, а профиль router её не объявляет — клиенты выданы без неё и не подключатся: примени профиль заново — awg-obfuscation --v3 --apply"
+    "bad|на интерфейсе есть header protection, а профиль router её не объявляет — клиенты выданы без неё и не подключатся: примени профиль заново — awg-obfuscation --v3 --reapply"
 case "$o" in ok\|*) echo "  ✘ самый разрушительный исход показан зелёным"; fail=1 ;;
              *) echo "  ✔ зелёным это больше не показывается" ;; esac
 
 echo
 echo "── Профиль ключ объявляет, а на интерфейсе его нет ─────────────────────"
 chk "medium" "$(run hpk medium nokey)" \
-    "warn|профиль medium объявляет header protection, но на интерфейсе её нет — починить: awg-obfuscation --v3 --regenerate --apply"
+    "warn|профиль medium объявляет header protection, но на интерфейсе её нет — починить: awg-obfuscation --v3 --reapply"
 chk "нет obfuscation3.meta" "$(run hpk '' nokey)" \
-    "warn|профиль ? объявляет header protection, но на интерфейсе её нет — починить: awg-obfuscation --v3 --regenerate --apply"
+    "warn|профиль ? объявляет header protection, но на интерфейсе её нет — починить: awg-obfuscation --v3 --reapply"
 
 echo
 echo "── Профиля нет вовсе — обвинять нечем ──────────────────────────────────"
@@ -100,7 +100,7 @@ echo
 echo "── «Спросить не удалось» ≠ «ключа нет» ─────────────────────────────────"
 o="$(run hpk medium dead)"
 chk "демон молчит — так и сказано" "$(printf '%s' "$o" | head -1)" \
-    "warn|awg3: демон не ответил — состояние 3.0 неизвестно — смотри: journalctl -u awg3@awg3 -n 30 --no-pager"
+    "warn|awg3: демон не ответил — состояние awg3 неизвестно — смотри: journalctl -u awg3@awg3 -n 30 --no-pager"
 case "$o" in *"объявляет header protection"*) echo "  ✘ подмешан чужой диагноз"; fail=1 ;;
              *) echo "  ✔ профиль тут ни при чём — про него молчим" ;; esac
 o="$(run hpk medium nofile)"

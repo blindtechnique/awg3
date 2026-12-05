@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # awg-client.sh — клиенты AmneziaWG.
 #
-#   awg-client add  <имя> [awg2|awg3] [--ttl 2h]   создать (conf + QR + vpn://)
-#   awg-client del  <имя> [awg2|awg3]              удалить
-#   awg-client list [awg2|awg3]                    список
-#   awg-client regen-all                           пересобрать конфиги под
+#   awg-client add  <имя> [awg2|awg3|awg31] [--ttl 2h]   создать (conf + QR + vpn://)
+#   awg-client del  <имя> [awg2|awg3|awg31]              удалить
+#   awg-client list [awg2|awg3|awg31]                    список
+#   awg-client regen-all [awg2|awg3|awg31]               пересобрать конфиги под
 #                                                  текущий профиль обфускации
 #   awg-client expire-check                        удалить просроченные временные
 #
-# Сервис = слой: awg2 — kernel-датапас (2.0), awg3 — userspace (3.0). У каждого
+# Сервис = слой: awg2 — kernel-датапас (2.0), awg3 — userspace (3.1 или прежний профиль). У каждого
 # своя подсеть, свой порт и свой профиль обфускации; параметры обфускации у
 # сервера и клиента обязаны совпадать, иначе handshake невозможен.
 set -euo pipefail
@@ -106,16 +106,24 @@ resolve_service() {
     . "$SERVICES"
     [ -n "$svc" ] || svc="$(default_service)"
     LAYER=2
+    if [[ "$svc" = 31 || "$svc" = 3.1 ]] && [ "${LAYER31:-0}" != 1 ] &&
+       grep -Eq "^AWG_RandomTrailers=['\"]?on['\"]?[[:space:]]*$" "$AWG_DIR/obfuscation3.env" 2>/dev/null; then
+        svc=awg3
+    fi
     case "$svc" in
         awg2|2)
             [ "${LAYER2:-0}" = 1 ] || die "слой 2.0 не установлен"
             SVC=awg2; IFACE="${IFACE2:-awg2}"; SUBNET="${SUBNET2:-10.29.79}"
             PORT="${PORT2:-0}"; MTU="${MTU2:-1420}"; LAYER=2 ;;
         awg3|3)
-            [ "${LAYER3:-0}" = 1 ] || die "слой 3.0 не установлен"
+            [ "${LAYER3:-0}" = 1 ] || die "слой awg3 не установлен"
             SVC=awg3; IFACE="${IFACE3:-awg3}"; SUBNET="${SUBNET3:-10.29.80}"
             PORT="${PORT3:-0}"; MTU="${MTU3:-1380}"; LAYER=3 ;;
-        *) die "неизвестный сервис '$svc' (awg2|awg3)" ;;
+        awg31|31|3.1)
+            [ "${LAYER31:-0}" = 1 ] || die "отдельный слой 3.1 не установлен"
+            SVC=awg31; IFACE="$IFACE31"; SUBNET="$SUBNET31"
+            PORT="$PORT31"; MTU="$MTU31"; LAYER=3 ;;
+        *) die "неизвестный сервис '$svc' (awg2|awg3|awg31)" ;;
     esac
     SERVER_CONF="$AWG_DIR/${IFACE}.conf"
     [ -f "$SERVER_CONF" ] || die "нет серверного конфига $SERVER_CONF"
@@ -130,10 +138,15 @@ load_obfuscation() {
     STATE_ENV="$AWG_DIR/obfuscation.env"
     if [ "${LAYER:-2}" = 3 ]; then
         STATE_ENV="$AWG_DIR/obfuscation3.env"
+        if [ "$SVC" = awg31 ]; then STATE_ENV="$AWG_DIR/obfuscation31.env"; fi
         keys="$keys HeaderProtectionKey ContentPaddingAddition RekeyAfterTime"
-        keys="$keys RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts"
+        keys="$keys RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts RandomTrailers DisableCookies"
     fi
     [ -f "$STATE_ENV" ] || die "нет $STATE_ENV — сначала awg-obfuscation"
+    # regen-all проходит оба слоя в одном процессе. Отсутствующее поле
+    # (включая I2–I5) не должно наследоваться из предыдущего профиля.
+    local field
+    for field in $keys; do local "AWG_$field="; done
     # shellcheck disable=SC1090
     . "$STATE_ENV"
     AWG_OBFUSCATION=""
@@ -340,10 +353,14 @@ regen_all() {
     local svc conf name prof v3 n_left missed=0
     # Ненужные слои отсеиваем ДО resolve_service: она завершается через die(),
     # то есть уронила бы весь regen-all, а не одну итерацию.
-    for svc in awg2 awg3; do
+    case "${1:-}" in ""|awg2|awg3|awg31) ;; *) die "regen-all [awg2|awg3|awg31]" ;; esac
+    for svc in awg2 awg3 awg31; do
+        [ -z "${1:-}" ] || [ "$1" = "$svc" ] || continue
         case "$svc" in
             awg2) [ "${LAYER2:-0}" = 1 ] || continue
                   prof="$AWG_DIR/obfuscation.env"; v3="" ;;
+            awg31) [ "${LAYER31:-0}" = 1 ] || continue
+                   prof="$AWG_DIR/obfuscation31.env"; v3=" --v31" ;;
             awg3) [ "${LAYER3:-0}" = 1 ] || continue
                   prof="$AWG_DIR/obfuscation3.env"; v3=" --v3" ;;
         esac
@@ -374,7 +391,7 @@ path, block = sys.argv[1], sys.argv[2]
 txt = open(path, encoding="utf-8").read().splitlines()
 obf = {"Jc","Jmin","Jmax","S1","S2","S3","S4","H1","H2","H3","H4","I1","I2","I3","I4","I5",
        "HeaderProtectionKey","ContentPaddingAddition","RekeyAfterTime","RekeyTimeout",
-       "RejectAfterTime","KeepaliveTimeout","MaxHandshakeAttempts"}
+       "RejectAfterTime","KeepaliveTimeout","MaxHandshakeAttempts","RandomTrailers","DisableCookies"}
 out, in_iface = [], False
 for line in txt:
     key = line.split("=", 1)[0].strip() if "=" in line else ""
@@ -466,24 +483,24 @@ esac
 
 case "${1:-}" in
     add)
-        [ $# -ge 2 ] || die "укажи имя: add <имя> [awg2|awg3] [--ttl 2h]"
+        [ $# -ge 2 ] || die "укажи имя: add <имя> [awg2|awg3|awg31] [--ttl 2h]"
         name="$2"; svc=""; ttl=""
         shift 2
         while [ $# -gt 0 ]; do
             case "$1" in
                 --ttl) ttl="$2"; shift 2 ;;
-                awg2|awg3|2|3) svc="$1"; shift ;;
+                awg2|awg3|awg31|2|3|31|3.1) svc="$1"; shift ;;
                 # молчаливое игнорирование незнакомого слова прячет опечатки:
                 # запрос на несуществующий слой должен быть ошибкой, а не сюрпризом
-                *) die "неизвестный аргумент '$1' (сервисы: awg2|awg3, срок: --ttl 2h)" ;;
+                *) die "неизвестный аргумент '$1' (сервисы: awg2|awg3|awg31, срок: --ttl 2h)" ;;
             esac
         done
         add_client "$name" "$svc" "$ttl" ;;
     del)
-        [ $# -ge 2 ] || die "укажи имя: del <имя> [awg2|awg3]"
+        [ $# -ge 2 ] || die "укажи имя: del <имя> [awg2|awg3|awg31]"
         del_client "$2" "${3:-}" ;;
     list)         list_clients "${2:-}" ;;
-    regen-all)    regen_all ;;
+    regen-all)    regen_all "${2:-}" ;;
     expire-check) expire_check ;;
     # Справка — это ШАПКА файла, а не все его комментарии: ниже по файлу
     # идут заметки для читателя кода, и владелец получал их вместо справки,

@@ -236,6 +236,11 @@ do_restore() {
     # Замок берём после проверки архива и ДО первой разрушающей записи: если
     # его не дождались, не тронуто ещё ничего и метка не поставлена.
     lock_wait 120 "восстановление" || return 1
+    if grep -Eq "^LAYER31=['\"]?1" "$AWG_DIR/services.env" 2>/dev/null &&
+       ! grep -Eq "^LAYER31=['\"]?1" "$stage/amneziawg/services.env" 2>/dev/null; then
+        err "В архиве нет действующего слоя 3.1. Восстановление остановлено до изменения файлов."
+        return 1
+    fi
     mkdir -p "$AWG_DIR" "$DEST/clients"
     # Метка ставится ДО первой разрушающей записи. Имя с точки: cp по маске *
     # её не затрёт и в следующий архив она не уедет.
@@ -374,6 +379,10 @@ do_restore() {
     if [ "${LAYER3:-0}" = 1 ]; then
         if [ "${KMOD3:-0}" = 1 ]; then u3="awg-quick@${IFACE3:-awg3}"; else u3="awg3@${IFACE3:-awg3}"; fi
         _svc "тоннель 3.0 не поднят" "$u3"
+    fi
+    if [ "${LAYER31:-0}" = 1 ]; then
+        systemctl enable "awg3@$IFACE31" || rc=1
+        _svc "тоннель 3.1 не поднят" "awg3@$IFACE31"
     fi
     if [ "$svc" = 0 ]; then rm -f "$RESTORE_MARK"; fi
     log "Восстановление завершено. Проверка: awg-doctor"

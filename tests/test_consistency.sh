@@ -262,7 +262,12 @@ else
         for _fn in check_ports check_client_hosts check_peers check_client_mtu; do
             # Закрывающая кавычка обязательна: без неё clients/antizapret
             # совпал бы и с clients/antizapret3.
-            if grep -q "^ *$_fn .*clients/$_svc\"" "$DOC"; then
+            # inspect31 получает имя сервиса вторым аргументом и передаёт
+            # его каталог всем тем же проверкам через локальную dir.
+            if grep -q "^ *$_fn .*clients/$_svc\"" "$DOC" ||
+               { grep -q "^ *inspect31 [^ ]* $_svc " "$DOC" &&
+                 grep -Fq 'local dir="$DEST/clients/$svc"' "$DOC" &&
+                 grep -q "^ *$_fn .*\"\\\$dir\"" "$DOC"; }; then
                 ok "$_fn вызвана для $_svc"
             else
                 bad "$_fn не вызвана для каталога $_svc" \

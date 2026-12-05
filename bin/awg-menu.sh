@@ -48,16 +48,32 @@ pause() { printf '\n%sНажми Enter…%s' "$c_dim" "$c_x"; read -r _ || true;
 # отправляем управляющую последовательность напрямую.
 cls() { clear 2>/dev/null || printf '\033[H\033[2J'; }
 
-# Юнит слоя 3.0 зависит от режима: userspace-датапас или общий awg-quick
+# Юнит слоя awg3 зависит от режима: userspace-датапас или общий awg-quick
 unit3() {
     if [ "${KMOD3:-0}" = 1 ]; then echo "awg-quick@${IFACE3:-awg3}"
     else echo "awg3@${IFACE3:-awg3}"; fi
 }
 
-layers() {  # печатает доступные слои: awg2 awg3
+primary_version() {
+    local profile="$AWG_DIR/obfuscation3.env"
+    if [ ! -s "$profile" ]; then
+        echo 3.x
+    elif grep -Eq "^AWG_RandomTrailers=['\"]?on['\"]?[[:space:]]*$" "$profile"; then
+        echo 3.1
+    else
+        echo 3.0
+    fi
+}
+
+layer_label() {
+    case "$1" in awg2) echo 2.0 ;; awg3) primary_version ;; awg31) echo 3.1 ;; esac
+}
+
+layers() {
     local out=""
     [ "${LAYER2:-0}" = 1 ] && out="awg2"
     [ "${LAYER3:-0}" = 1 ] && out="$out awg3"
+    [ "${LAYER31:-0}" = 1 ] && out="$out awg31"
     echo "$out"
 }
 
@@ -67,10 +83,16 @@ pick_layer() {  # pick_layer <имя_переменной>
     if [ $# -le 1 ]; then printf -v "$__v" '%s' "${1:-awg2}"; return 0; fi
     echo
     echo "  Версия протокола:"
-    echo "   1) AmneziaWG 2.0 — работает с любыми клиентами"
-    echo "   2) AmneziaWG 3.0 — header protection, нужны свежие клиенты"
-    local a; printf '  Выбор [1]: '; read -r a || a=1
-    case "${a:-1}" in 2) printf -v "$__v" 'awg3' ;; *) printf -v "$__v" 'awg2' ;; esac
+    local -a choices=("$@")
+    local a n=0 item
+    for item in "${choices[@]}"; do
+        n=$((n+1))
+        echo "   $n) $(layer_label "$item") ($item)"
+    done
+    read -rp "  Выбор [1] " a || return 1
+    a="${a:-1}"
+    [[ "$a" =~ ^[123]$ ]] && [ "$a" -le "$n" ] || return 1
+    printf -v "$__v" '%s' "${choices[a-1]}"
 }
 
 # ── экраны ───────────────────────────────────────────────────────────────────
@@ -82,11 +104,12 @@ screen_status() {
     for svc in $(layers); do
         case "$svc" in
             awg2) iface="${IFACE2}"; port="${PORT2}"; sub="${SUBNET2}"; unit="awg-quick@${IFACE2}" ;;
+            awg31) iface="$IFACE31"; port="$PORT31"; sub="$SUBNET31"; unit="awg3@$iface" ;;
             awg3) iface="${IFACE3}"; port="${PORT3}"; sub="${SUBNET3}"; unit="$(unit3)" ;;
         esac
         if systemctl is-active --quiet "$unit"; then state="${c_ok}работает${c_x}"; else state="${c_no}остановлен${c_x}"; fi
         n="$(ls -1 "$DEST/clients/$svc"/*-am.conf 2>/dev/null | wc -l)"
-        printf '\n  %sAmneziaWG %s%s  %b\n' "$c_b" "${svc#awg}.0" "$c_x" "$state"
+        printf '\n  %sAmneziaWG %s%s  %b\n' "$c_b" "$(layer_label "$svc")" "$c_x" "$state"
         printf '    интерфейс %s · порт %s · подсеть %s.0/24 · клиентов %s\n' \
             "$iface" "$port" "$sub" "$n"
     done
@@ -114,7 +137,7 @@ screen_clients_list() {
     printf '%s═══ Клиенты ═══%s\n' "$c_hdr" "$c_x"
     local svc n
     for svc in $(layers); do
-        printf '\n  %sAmneziaWG %s%s\n' "$c_b" "${svc#awg}.0" "$c_x"
+        printf '\n  %sAmneziaWG %s%s\n' "$c_b" "$(layer_label "$svc")" "$c_x"
         n=0
         while IFS= read -r name; do
             [ -n "$name" ] || continue
@@ -129,7 +152,7 @@ screen_client_add() {
     cls
     printf '%s═══ Новый клиент ═══%s\n' "$c_hdr" "$c_x"
     local svc name ttl a
-    pick_layer svc
+    pick_layer svc || return 0
     printf '\n  Имя (буквы, цифры, _ , -): '; read -r name || return 0
     [ -n "$name" ] || return 0
     printf '  Временный? Срок вроде 6h или 7d (Enter — бессрочный): '; read -r ttl || ttl=""
@@ -153,7 +176,7 @@ screen_client_del() {
     cls
     printf '%s═══ Удалить клиента ═══%s\n' "$c_hdr" "$c_x"
     local svc name a
-    pick_layer svc
+    pick_layer svc || return 0
     echo
     "$CLIENT" list "$svc" | sed 's/^/    • /'
     printf '\n  Имя клиента: '; read -r name || return 0
@@ -168,7 +191,7 @@ screen_client_show() {
     cls
     printf '%s═══ Конфиг клиента ═══%s\n' "$c_hdr" "$c_x"
     local svc name conf base
-    pick_layer svc
+    pick_layer svc || return 0
     echo
     "$CLIENT" list "$svc" | sed 's/^/    • /'
     printf '\n  Имя клиента: '; read -r name || return 0
@@ -194,6 +217,16 @@ screen_stats() {
     pause
 }
 
+profile_cmd() {
+    local target="$1"; shift
+    case "$target" in
+        awg31) "$DEST/awg-obfuscation.sh" --v31 "$@" ;;
+        awg3) "$DEST/awg-obfuscation.sh" --v3 "$@" ;;
+        awg2) "$DEST/awg-obfuscation.sh" "$@" ;;
+        *) return 2 ;;
+    esac
+}
+
 screen_obfuscation() {
     while :; do
         cls
@@ -201,20 +234,20 @@ screen_obfuscation() {
         echo "   1) Показать текущий профиль"
         echo "   2) Перегенерировать (новые сигнатуры, тот же пресет)"
         echo "   3) Сменить пресет и мимикрию"
+
         echo "   0) Назад"
         local a svc; printf '\n  Выбор: '; read -r a || return 0
         case "$a" in
-            1) pick_layer svc; clear
-               if [ "$svc" = awg3 ]; then "$DEST/awg-obfuscation.sh" --v3 --show; else "$DEST/awg-obfuscation.sh" --show; fi
+            1) pick_layer svc || return 0; clear
+               profile_cmd "$svc" --show
                pause ;;
-            2) pick_layer svc
+            2) pick_layer svc || return 0
                printf '\n  Клиентам понадобятся новые конфиги. Продолжить? [y/N]: '
                local b; read -r b || b=n
                case "${b:-n}" in y|Y|д|Д)
-                   if [ "$svc" = awg3 ]; then "$DEST/awg-obfuscation.sh" --v3 --regenerate; else "$DEST/awg-obfuscation.sh" --regenerate; fi
-                   "$CLIENT" regen-all ;; *) echo "  Отменено" ;; esac
+                   profile_cmd "$svc" --regenerate && "$CLIENT" regen-all "$svc" ;; *) echo "  Отменено" ;; esac
                pause ;;
-            3) pick_layer svc
+            3) pick_layer svc || return 0
                echo
                echo "  Пресет: 1) router  2) low  3) medium  4) high  5) paranoid"
                local p pr; printf '  Выбор [3]: '; read -r p || p=3
@@ -223,12 +256,11 @@ screen_obfuscation() {
                local m tm; printf '  Выбор [0]: '; read -r m || m=0
                case "${m:-0}" in 1) tm=quic ;; 2) tm=tls ;; 3) tm=web ;; 4) tm=voip ;; 5) tm=dns ;; 6) tm=mixed ;; *) tm="" ;; esac
                echo
-               if [ "$svc" = awg3 ]; then
-                   "$DEST/awg-obfuscation.sh" --v3 --preset "$pr" ${tm:+--template "$tm"} --apply
-               else
-                   "$DEST/awg-obfuscation.sh" --preset "$pr" ${tm:+--template "$tm"} --apply
-               fi
-               "$CLIENT" regen-all
+               read -rp "  Все клиенты $svc потребуют переимпорта. Продолжить? [y/N] " a || return 0
+               case "$a" in y|Y|д|Д)
+                   profile_cmd "$svc" --regenerate --preset "$pr" --template "$tm" --apply &&
+                       "$CLIENT" regen-all "$svc" ;;
+               esac
                pause ;;
             0|"") return 0 ;;
         esac
@@ -262,13 +294,15 @@ screen_ports() {
     "$DEST/awg-port.sh" show || true
     echo
     if [ "${LAYER2:-0}" = 1 ]; then echo "   1) Сменить порт слоя 2.0"; fi
-    if [ "${LAYER3:-0}" = 1 ]; then echo "   2) Сменить порт слоя 3.0"; fi
+    if [ "${LAYER3:-0}" = 1 ]; then echo "   2) Сменить порт слоя awg3"; fi
+    if [ "${LAYER31:-0}" = 1 ]; then echo "   3) Сменить порт слоя awg31"; fi
     echo "   0) Назад"
     local a; printf '\n  Выбор [0]: '; read -r a || a=0
     local svc=""
     case "${a:-0}" in
         1) [ "${LAYER2:-0}" = 1 ] && svc=awg2 ;;
         2) [ "${LAYER3:-0}" = 1 ] && svc=awg3 ;;
+        3) [ "${LAYER31:-0}" = 1 ] && svc=awg31 ;;
     esac
     [ -n "$svc" ] || return 0
     echo
@@ -311,14 +345,14 @@ screen_bot() {
         echo
         echo "   1) Перезапустить"
         echo "   2) Показать журнал"
-        echo "   3) Сменить токен/админов"
+        echo "   3) Настроить администраторов"
         echo "   4) Удалить бота"
         echo "   0) Назад"
         local a; printf '\n  Выбор: '; read -r a || return 0
         case "$a" in
             1) systemctl restart awg-bot && echo "  перезапущен" ;;
             2) journalctl -u awg-bot -n 40 --no-pager ;;
-            3) bash "$DEST/install.sh" --install-bot 2>/dev/null || \
+            3) bash "$DEST/install.sh" --install-bot || \
                echo "  запусти: bash <(curl -fsSL $(cat "$DEST/.url" 2>/dev/null)) --install-bot" ;;
             4) bash "$DEST/install.sh" --remove-bot 2>/dev/null || echo "  установщик недоступен" ;;
             *) return 0 ;;
@@ -335,17 +369,20 @@ screen_service() {
     printf '%s═══ Сервисы ═══%s\n\n' "$c_hdr" "$c_x"
     echo "   1) Перезапустить туннели"
     echo "   2) Журнал слоя 2.0"
-    echo "   3) Журнал слоя 3.0"
+    echo "   3) Журнал слоя awg3"
+    [ "${LAYER31:-0}" != 1 ] || echo "   4) Журнал слоя awg31"
     echo "   0) Назад"
     local a svc; printf '\n  Выбор: '; read -r a || return 0
     case "$a" in
         1) for svc in $(layers); do
                case "$svc" in
                    awg2) systemctl restart "awg-quick@${IFACE2}" && echo "  2.0 перезапущен" ;;
-                   awg3) systemctl restart "$(unit3)" && echo "  3.0 перезапущен" ;;
+                   awg31) systemctl restart "awg3@$IFACE31" ;;
+                   awg3) systemctl restart "$(unit3)" && echo "  awg3 перезапущен" ;;
                esac
            done ;;
         2) journalctl -u "awg-quick@${IFACE2:-awg2}" -n 40 --no-pager ;;
+        4) [ "${LAYER31:-0}" = 1 ] && journalctl -u "awg3@$IFACE31" -n 40 --no-pager ;;
         3) journalctl -u "$(unit3)" -n 40 --no-pager ;;
         *) return 0 ;;
     esac
@@ -362,7 +399,7 @@ screen_uninstall() {
         bash "$DEST/install.sh" --uninstall
     else
         echo "  Установщик не найден рядом. Запусти:"
-        echo "  bash <(curl -fsSL https://raw.githubusercontent.com/blindtechnique/awg3/main/install.sh) --uninstall"
+        echo "  bash <(curl -fsSL https://raw.githubusercontent.com/blindtechnique/awg3/beta/install.sh) --uninstall"
         pause
     fi
 }
@@ -385,8 +422,9 @@ fi
 # ── главное меню ────────────────────────────────────────────────────────────
 while :; do
     cls
-    ver="2.0"; [ "${LAYER2:-0}" = 1 ] && [ "${LAYER3:-0}" = 1 ] && ver="2.0 + 3.0"
-    [ "${LAYER2:-0}" = 0 ] && ver="3.0"
+    ver="2.0"; [ "${LAYER2:-0}" = 1 ] && [ "${LAYER3:-0}" = 1 ] && ver="2.0 + $(primary_version)"
+    [ "${LAYER2:-0}" = 0 ] && ver="$(primary_version)"
+    [ "${LAYER31:-0}" != 1 ] || ver="$ver + 3.1"
     printf '%s╔══════════════════════════════════════════════╗%s\n' "$c_hdr" "$c_x"
     printf '%s║%s  AmneziaWG %-34s%s║%s\n' "$c_hdr" "$c_x" "$ver" "$c_hdr" "$c_x"
     printf '%s║%s  %-44s%s║%s\n' "$c_hdr" "$c_x" "${ENDPOINT:-—}" "$c_hdr" "$c_x"

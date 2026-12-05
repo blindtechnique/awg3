@@ -85,6 +85,7 @@ def _ifaces():
     UAPI-сокет, что и сам датапас.
     """
     env = os.path.join(AWG_DIR, "services.env")
+    l31 = "0"
     i2, i3, l2, l3 = "awg2", "awg3", "0", "0"
     try:
         for line in open(env, encoding="utf-8"):
@@ -95,6 +96,8 @@ def _ifaces():
                 i3 = line.split("=", 1)[1].strip().strip("'\"")
             elif line.startswith("LAYER2="):
                 l2 = line.split("=", 1)[1].strip().strip("'\"")
+            elif line.startswith("LAYER31="):
+                l31 = line.split("=", 1)[1].strip().strip("'\"")
             elif line.startswith("LAYER3="):
                 l3 = line.split("=", 1)[1].strip().strip("'\"")
     except OSError:
@@ -104,6 +107,8 @@ def _ifaces():
         result.append((i2, "awg", "awg2"))
     if l3 == "1":
         result.append((i3, "awg", "awg3"))
+    if l31 == "1":
+        result.append(("awg31", "awg", "awg31"))
     return result
 
 
@@ -357,7 +362,7 @@ def overview() -> str:
             online += 1 if is_on else 0
             dot = "🟢" if is_on else "⚪️"
             # ² — слой 2.0, ³ — слой 3.0
-            tag = "🅾️³" if origin == "awg3" else "🅾️²"
+            tag = "🅾️³·¹" if origin == "awg31" else "🅾️³" if origin == "awg3" else "🅾️²"
             drow = c.execute("SELECT rx,tx FROM daily WHERE pubkey=? AND day=?",
                              (pk, today)).fetchone()
             td = human((drow[0] if drow else 0) + (drow[1] if drow else 0))
@@ -380,7 +385,7 @@ def dt(ts: int) -> str:
 
 
 # как подписывать слой клиента в карточке
-LAYER_TITLE = {"awg2": "AmneziaWG 2.0", "awg3": "AmneziaWG 3.0"}
+LAYER_TITLE = {"awg2": "AmneziaWG 2.0", "awg3": "AmneziaWG 3.x", "awg31": "AmneziaWG 3.1"}
 
 
 def client(name: str, origin: str = None) -> str:

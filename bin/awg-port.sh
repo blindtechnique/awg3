@@ -4,7 +4,7 @@
 #
 #   awg-port.sh                            # что объявлено и что слушается
 #   awg-port.sh show
-#   awg-port.sh set <awg2|awg3> <порт|auto> [--force]
+#   awg-port.sh set <awg2|awg3|awg31> <порт|auto> [--force]
 #
 # ЗАЧЕМ. Порт — ровно то, что блокируют. До появления этой команды сменить его
 # было нельзя: установщик закрепляет порт навсегда, а `regen-all` правит только
@@ -93,18 +93,27 @@ pick_free_port() {  # pick_free_port <исключить…>
     die "не удалось подобрать свободный порт за 200 попыток"
 }
 
-resolve_layer() {  # resolve_layer <awg2|awg3>
+resolve_layer() {  # resolve_layer <awg2|awg3|awg31>
     [ -f "$SERVICES" ] || die "нет $SERVICES — слой не установлен"
     # shellcheck disable=SC1090
     . "$SERVICES"
-    case "${1:-}" in
+    local target="${1:-}"
+    if [[ "$target" = 31 || "$target" = 3.1 ]] && [ "${LAYER31:-0}" != 1 ] &&
+       grep -Eq "^AWG_RandomTrailers=['\"]?on['\"]?[[:space:]]*$" "$AWG_DIR/obfuscation3.env" 2>/dev/null; then
+        target=awg3
+    fi
+    case "$target" in
         awg2|2) LAYER=2; SVC=awg2; PORT_KEY=PORT2
                 IFACE="${IFACE2:-awg2}"; PORT_CUR="${PORT2:-0}"; PORT_OTHER="${PORT3:-0}"
                 [ "${LAYER2:-0}" = 1 ] || die "слой 2.0 не установлен" ;;
         awg3|3) LAYER=3; SVC=awg3; PORT_KEY=PORT3
                 IFACE="${IFACE3:-awg3}"; PORT_CUR="${PORT3:-0}"; PORT_OTHER="${PORT2:-0}"
-                [ "${LAYER3:-0}" = 1 ] || die "слой 3.0 не установлен" ;;
-        *) die "укажи слой: awg2 или awg3" ;;
+                [ "${LAYER3:-0}" = 1 ] || die "слой awg3 не установлен" ;;
+        awg31|31|3.1)
+                [ "${LAYER31:-0}" = 1 ] || die "слой 3.1 не установлен"
+                LAYER=3; SVC=awg31; PORT_KEY=PORT31
+                IFACE="$IFACE31"; PORT_CUR="$PORT31"; PORT_OTHER="${PORT2:-0}" ;;
+        *) die "укажи слой awg2, awg3 или awg31" ;;
     esac
     SERVER_CONF="$AWG_DIR/${IFACE}.conf"
     IFACE_ENV="$AWG_DIR/${IFACE}.env"
@@ -133,16 +142,18 @@ show() {
     local busy; busy="$(busy_ports)"
     printf '%-6s %-10s %-8s %s\n' СЛОЙ ИНТЕРФЕЙС ПОРТ СОСТОЯНИЕ
     local l
-    for l in 2 3; do
-        local on iface port
+    for l in 2 3 31; do
+        local on iface port label="$l.0"
         case "$l" in
             2) on="${LAYER2:-0}"; iface="${IFACE2:-awg2}"; port="${PORT2:-0}" ;;
-            *) on="${LAYER3:-0}"; iface="${IFACE3:-awg3}"; port="${PORT3:-0}" ;;
+            31) on="${LAYER31:-0}"; iface="${IFACE31:-awg31}"; port="${PORT31:-0}"; label=3.1 ;;
+            *) on="${LAYER3:-0}"; iface="${IFACE3:-awg3}"; port="${PORT3:-0}"
+               if grep -Eq "^AWG_RandomTrailers=['\"]?on['\"]?[[:space:]]*$" "$AWG_DIR/obfuscation3.env" 2>/dev/null; then label=3.1; fi ;;
         esac
         [ "$on" = 1 ] || continue
         local state="НЕ слушается"
         case $'\n'"$busy"$'\n' in *$'\n'"$port"$'\n'*) state="слушается" ;; esac
-        printf '%-6s %-10s %-8s %s\n' "${l}.0" "$iface" "$port" "$state"
+        printf '%-6s %-10s %-8s %s\n' "$label" "$iface" "$port" "$state"
     done
     echo
     echo "Сменить:  awg-port set awg3 <порт|auto>"
@@ -155,14 +166,20 @@ do_set() {  # do_set <слой> <порт|auto> [--force]
     resolve_layer "$1"
 
     if [ "$want" = auto ]; then
-        want="$(pick_free_port "$PORT_OTHER" "$PORT_CUR")"
+        want="$(pick_free_port "$PORT_OTHER" "$PORT_CUR" "${PORT31:-0}" "${PORT3:-0}")"
         log "Выбран свободный порт $want"
     fi
     valid_port "$want" || die "порт '$want' недействителен (нужно 1..65535)"
+    if [ "${LAYER31:-0}" = 1 ]; then
+        if { [ "$SVC" != awg31 ] && [ "$want" = "$PORT31" ]; } ||
+           { [ "$SVC" = awg31 ] && [ "$want" = "${PORT3:-0}" ]; }; then
+            die "порт $want занят другим слоем — выбери другой"
+        fi
+    fi
     [ "$want" = "$PORT_OTHER" ] && die "порт $want занят другим слоем — выбери другой"
 
     if [ "$want" = "$PORT_CUR" ]; then
-        log "Слой ${LAYER}.0 уже объявлен на порту $want — проверю только клиентские конфиги"
+        log "Слой $SVC уже объявлен на порту $want — проверю только клиентские конфиги"
     elif port_busy "$want" && [ "$force" != 1 ]; then
         err "порт $want уже слушается на сервере."
         err "Если это сам слой в другом сетевом пространстве имён — повтори с --force."
@@ -209,7 +226,7 @@ do_set() {  # do_set <слой> <порт|auto> [--force]
     # ── половина вторая: выданные конфиги ───────────────────────────────────
     local dir="$CLIENT_DIR/$SVC" conf name ep host n=0 fixed=0 broken=0
     if [ ! -d "$dir" ]; then
-        log "клиентов слоя ${LAYER}.0 нет — переимпортировать нечего"
+        log "клиентов слоя $SVC нет — переимпортировать нечего"
         exit 0
     fi
     for conf in "$dir"/*-am.conf; do
@@ -236,7 +253,7 @@ do_set() {  # do_set <слой> <порт|auto> [--force]
     done
 
     echo
-    log "Слой ${LAYER}.0 переехал на порт $want"
+    log "Слой $SVC переехал на порт $want"
     log "Клиентских конфигов: $n, переписано $fixed"
     if [ "$broken" != 0 ]; then
         err "не доведено до конца: $broken — повтори команду после разбора"
@@ -252,7 +269,7 @@ do_set() {  # do_set <слой> <порт|auto> [--force]
 case "${1:-show}" in
     show) show ;;
     set)
-        [ $# -ge 3 ] || die "укажи слой и порт: set <awg2|awg3> <порт|auto> [--force]"
+        [ $# -ge 3 ] || die "укажи слой и порт: set <awg2|awg3|awg31> <порт|auto> [--force]"
         do_set "$2" "$3" "${4:-}" ;;
     # Справка — это шапка файла, а не диапазон строк: жёсткие номера ошибаются
     # молча в обе стороны.

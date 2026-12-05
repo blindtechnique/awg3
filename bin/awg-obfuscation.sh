@@ -8,6 +8,10 @@
 # Использование:
 #   awg-obfuscation.sh                 # интерактивное меню
 #   awg-obfuscation.sh --preset high --template web --fp chrome --apply
+#   --v31 --show | --reapply | --regenerate   отдельный слой 3.1
+#   --v3 --awg31 включает RandomTrailers и DisableCookies при генерации.
+#   --random-trailers on и --disable-cookies on|off|omit задают их отдельно.
+#   Смена профиля требует новых конфигов для всех клиентов этого интерфейса.
 #   awg-obfuscation.sh --show          # показать текущий профиль
 #   awg-obfuscation.sh --regenerate    # перегенерировать I-пакеты (новые сигнатуры)
 #   awg-obfuscation.sh --reapply       # применить текущий профиль заново
@@ -39,6 +43,8 @@ REAPPLY=0
 # --v3: генерировать профиль для слоя AmneziaWG 3.0 (свои файлы состояния,
 # параметры header protection / content padding / таймингов)
 V3=0
+V31=0
+TRAILERS=""; COOKIES=""
 
 # ── парсинг флагов ────────────────────────────────────────────────────────────
 while [ $# -gt 0 ]; do
@@ -48,7 +54,13 @@ while [ $# -gt 0 ]; do
         --fp)        FP="$2"; SET_FP=1; shift 2 ;;
         --host)      HOST="$2"; SET_HOST=1; shift 2 ;;
         --mtu)       MTU="$2"; SET_MTU=1; shift 2 ;;
-        --v3)        V3=1; INTERACTIVE=0; shift ;;
+        --v3) [ "$V31" = 0 ] || exit 2; V3=1; INTERACTIVE=0; shift ;;
+        --v31) [ "$V3" = 0 ] || exit 2; V3=1; V31=1; INTERACTIVE=0; shift ;;
+        --awg31) TRAILERS=on; COOKIES=on; shift ;;
+        --random-trailers|--disable-cookies)
+            case "${2:-}" in on|off|omit) ;; *) echo "$1 требует on, off или omit" >&2; exit 2 ;; esac
+            if [ "$1" = --random-trailers ]; then TRAILERS="$2"; else COOKIES="$2"; fi
+            shift 2 ;;
         --extreme)   EXTREME=1; shift ;;
         --apply)     APPLY=1; INTERACTIVE=0; shift ;;
         --show)      SHOW=1; INTERACTIVE=0; shift ;;
@@ -74,12 +86,77 @@ fi
 log() { printf '\033[1;36m[awg-obf]\033[0m %s\n' "$*"; }
 err() { printf '\033[1;31m[awg-obf]\033[0m %s\n' "$*" >&2; }
 
+PROFILE_LAYER=awg3
+if [ "$V31" = 1 ]; then
+    [ "${LAYER31:-0}" = 1 ] && [ "${IFACE31:-}" = awg31 ] || { err "Сначала install.sh --add31"; exit 2; }
+    CONFS="$AWG_DIR/$IFACE31.conf"
+    KMOD3=0
+    PROFILE_LAYER=awg31
+    STATE_ENV="$AWG_DIR/obfuscation31.env"
+    STATE_META="$AWG_DIR/obfuscation31.meta"
+    [ -s "$STATE_ENV" ] && [ -s "$STATE_META" ] || { err "Нет сохранённого профиля 3.1"; exit 2; }
+    if [ "$SHOW$REAPPLY$REGEN" = 000 ]; then
+        err "Для awg31 явно укажи --show, --reapply или --regenerate"; exit 2
+    fi
+    if [ "$REGEN" = 1 ]; then
+        TRAILERS="${TRAILERS:-on}"
+        [ "$TRAILERS" = on ] || { err "Отдельный профиль awg31 использует RandomTrailers=on"; exit 2; }
+    fi
+elif [ "${LAYER31:-0}" = 1 ]; then
+    for conf in $CONFS; do
+        if [ "$(readlink -m "$conf")" = "$AWG_DIR/awg31.conf" ]; then
+            err "Отдельный профиль меняется только через --v31"; exit 2
+        fi
+    done
+fi
+# Fresh 3.x profiles always use 3.1. Reapply and regenerate retain legacy settings.
+if [ "$V3" = 1 ] && [ "$SHOW$REAPPLY" = 00 ]; then
+    if [ ! -s "$STATE_ENV" ]; then
+        if [ "$REGEN" = 1 ] || [ -e "$STATE_META" ]; then
+            err "Нет сохранённого профиля awg3. Восстановите его из резервной копии."
+            exit 2
+        fi
+        TRAILERS="${TRAILERS:-on}"
+        COOKIES="${COOKIES:-on}"
+    fi
+    if [ -n "$TRAILERS" ] && [ "$TRAILERS" != on ]; then
+        err "Новые профили awg3 требуют RandomTrailers=on. Для старых клиентов сохраните исходный профиль."
+        exit 2
+    fi
+fi
+MIGRATE=0
+if [ -n "$TRAILERS$COOKIES" ]; then
+    [ "$V3" = 1 ] && [ "$REAPPLY" = 0 ] && [ "$SHOW" = 0 ] || {
+        err "Флаги 3.1 применимы только при генерации профиля --v3"; exit 2; }
+    if [ "$REGEN" = 1 ] && [ ! -s "$STATE_ENV" ]; then
+        err "Нет исходного профиля awg3. Сначала восстанови его из резервной копии."; exit 2
+    fi
+    if [ -s "$STATE_ENV" ] && [ "$REGEN" != 1 ]; then
+        err "Профиль уже используется. Для осознанной смены нужен --regenerate и переимпорт у всех клиентов слоя."
+        exit 2
+    fi
+    if [ -s "$STATE_ENV" ]; then
+        [ -f "$CONFS" ] && [ -f "$STATE_META" ] || {
+            err "Для миграции нужны один конфиг интерфейса и сохранённый профиль"; exit 2; }
+        # Во время отката возвращается и список пиров. Сериализуем с add/del и restore.
+        { exec 9>"${AWG_LOCK:-/run/awg3.lock}"; } || { err "Не открыть файл блокировки"; exit 1; }
+        flock -w 60 9 || { err "Не удалось заблокировать конфигурацию awg3"; exit 1; }
+        MIGRATE=1
+        log "Меняется весь профиль ${PROFILE_LAYER:-awg3}. Всем клиентам слоя потребуется переимпорт."
+    fi
+fi
+
 # ── показать текущий профиль ─────────────────────────────────────────────────
 show_current() {
     if [ -f "$STATE_META" ]; then
+        if [ "$V3" = 1 ]; then
+            for field in RandomTrailers DisableCookies; do
+                if ! grep -q "^AWG_$field=" "$STATE_ENV"; then log "$field отсутствует"; fi
+            done
+        fi
         log "Текущий профиль обфускации:"; sed 's/^/    /' "$STATE_META"
         echo
-        log "Активные параметры ($(basename "$STATE_ENV")):"; sed 's/^/    /' "$STATE_ENV"
+        log "Активные параметры ($(basename "$STATE_ENV")):"; sed -E 's/^(AWG_HeaderProtectionKey|AWG_HPK_HEX)=.*/\1=(скрыт)/;s/^/    /' "$STATE_ENV"
     else
         err "Профиль ещё не сгенерирован. Запусти без --show."
     fi
@@ -171,6 +248,17 @@ GEN_ARGS=(--preset "$PRESET" --fp "$FP")
 [ "$MTU" != 0 ] && GEN_ARGS+=(--mtu "$MTU")
 [ "$EXTREME" = 1 ] && GEN_ARGS+=(--extreme)
 
+# Отсутствие поля сохраняем даже при смене пресета из старого меню или бота.
+unset AWG_RandomTrailers AWG_DisableCookies
+if [ "$V3" = 1 ] && [ "$REAPPLY" = 0 ]; then
+    if [ -s "$STATE_ENV" ]; then
+        TRAILERS="${TRAILERS:-$(. "$STATE_ENV"; printf '%s' "${AWG_RandomTrailers:-}")}"
+        COOKIES="${COOKIES:-$(. "$STATE_ENV"; printf '%s' "${AWG_DisableCookies:-}")}"
+    fi
+    case "$TRAILERS" in ""|omit) ;; *) GEN_ARGS+=(--random-trailers "$TRAILERS") ;; esac
+    case "$COOKIES" in ""|omit) ;; *) GEN_ARGS+=(--disable-cookies "$COOKIES") ;; esac
+fi
+umask 077
 if [ "$REAPPLY" = 1 ]; then
     # Профиль не трогаем: он уже согласован с выданными клиентами. Нужно лишь
     # разложить его заново — например когда меняется способ применения
@@ -184,6 +272,39 @@ else
     # и обфускация сервера не совпала бы с клиентами (клиенты читают этот же env) →
     # handshake был бы невозможен.
     ENV_BLOCK="$(python3 "$GEN" "${GEN_ARGS[@]}" --format env)"
+
+    # Если служба отвергнет новый профиль, вернуть согласованный набор.
+    # До подтверждения сервером клиентские файлы не меняются.
+    if [ "$MIGRATE" = 1 ]; then
+        saved="$(mktemp -d "$AWG_DIR/.migration.XXXXXXXX")"
+        files=("$STATE_ENV" "$STATE_META" "$CONFS" "${CONFS%.conf}.v3")
+        for n in "${!files[@]}"; do
+            if [ -f "${files[n]}" ]; then cp -p "${files[n]}" "$saved/$n"; fi
+        done
+        rollback_profile() {
+            local rc=$? n
+            if [ "$rc" != 0 ]; then
+                err "Применение не подтверждено. Восстанавливаю профиль из $saved"
+                for n in "${!files[@]}"; do
+                    if [ -f "$saved/$n" ]; then
+                        cp -p "$saved/$n" "${files[n]}" || exit 1
+                    else
+                        rm -f -- "${files[n]}" || exit 1
+                    fi
+                done
+                if [ "${unit_present:-0}" = 1 ]; then
+                    systemctl restart "${unit_pfx}$(basename "$CONFS" .conf)" || {
+                        err "Не удалось запустить прежний профиль. Копия в $saved"; exit 1; }
+                fi
+                # Код 3 в боте разрешает перевыпуск. После отката это запрещено.
+                rc=1
+            fi
+            rm -f "$saved"/[0-3]
+            rmdir "$saved"
+            exit "$rc"
+        }
+        trap rollback_profile EXIT
+    fi
 
     # ── сохранить state ──────────────────────────────────────────────────────
     mkdir -p "$AWG_DIR"
@@ -200,7 +321,7 @@ fi
 CONF_KEYS="Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 I2 I3 I4 I5"
 if [ "$V3" = 1 ] && [ "${KMOD3:-0}" = 1 ]; then
     CONF_KEYS="$CONF_KEYS HeaderProtectionKey ContentPaddingAddition RekeyAfterTime"
-    CONF_KEYS="$CONF_KEYS RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts"
+    CONF_KEYS="$CONF_KEYS RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts RandomTrailers DisableCookies"
 fi
 IFACE_BLOCK="$(
     . "$STATE_ENV"
@@ -228,6 +349,16 @@ if [ "$V3" = 1 ] && [ "${KMOD3:-0}" != 1 ]; then
         [ -n "${AWG_RejectAfterTime:-}" ] && printf 'reject_after_time=%s\n' "$AWG_RejectAfterTime"
         [ -n "${AWG_KeepaliveTimeout:-}" ] && printf 'keepalive_timeout=%s\n' "$AWG_KeepaliveTimeout"
         [ -n "${AWG_MaxHandshakeAttempts:-}" ] && printf 'max_handshake_attempts=%s\n' "$AWG_MaxHandshakeAttempts"
+        for pair in RandomTrailers:random_trailers DisableCookies:disable_cookies; do
+            v="AWG_${pair%:*}"
+            case "${!v:-}" in
+                "") continue ;;
+                on) val=1 ;;
+                off) val=0 ;;
+                *) err "Некорректное значение $v"; exit 2 ;;
+            esac
+            printf '%s=%s\n' "${pair#*:}" "$val"
+        done
         true   # пустой хвост не должен ронять скрипт под set -e
     )"
 fi
@@ -244,9 +375,9 @@ EOF
 log "Профиль сохранён в $STATE_ENV"
 echo
 echo "──────── сгенерированный [Interface]-блок ────────"
-echo "$IFACE_BLOCK"
+printf '%s\n' "$IFACE_BLOCK" | sed 's/^HeaderProtectionKey = .*/HeaderProtectionKey = (скрыт)/'
 if [ -n "$V3_BLOCK" ]; then
-    echo "──────── параметры 3.0 (применяются через UAPI) ────────"
+    echo "──────── параметры 3.x (применяются через UAPI) ────────"
     # ключ header protection — это секрет, в лог юнита ему не место
     printf '%s\n' "$V3_BLOCK" | sed 's/^header_protection_key=.*/header_protection_key=(скрыт)/'
 fi
@@ -262,9 +393,9 @@ apply_to_server() {
     # вставляем свежий блок в конец [Interface], затем дописываем peers.
     local iface peers
     iface="$(awk '/^\[Peer\]/{exit} {print}' "$conf" \
-        | grep -vE '^__AWG3?_OBFUSCATION__$|^(Jc|Jmin|Jmax|S1|S2|S3|S4|H1|H2|H3|H4|I1|I2|I3|I4|I5) *=' || true)"
+        | grep -vE '^__AWG3?_OBFUSCATION__$|^(Jc|Jmin|Jmax|S1|S2|S3|S4|H1|H2|H3|H4|I1|I2|I3|I4|I5|HeaderProtectionKey|ContentPaddingAddition|RekeyAfterTime|RekeyTimeout|RejectAfterTime|KeepaliveTimeout|MaxHandshakeAttempts|RandomTrailers|DisableCookies) *=' || true)"
     peers="$(awk '/^\[Peer\]/{p=1} p' "$conf" \
-        | grep -vE '^(Jc|Jmin|Jmax|S1|S2|S3|S4|H1|H2|H3|H4|I1|I2|I3|I4|I5) *=' || true)"
+        | grep -vE '^(Jc|Jmin|Jmax|S1|S2|S3|S4|H1|H2|H3|H4|I1|I2|I3|I4|I5|HeaderProtectionKey|ContentPaddingAddition|RekeyAfterTime|RekeyTimeout|RejectAfterTime|KeepaliveTimeout|MaxHandshakeAttempts|RandomTrailers|DisableCookies) *=' || true)"
     {
         # [Interface]-часть без хвостовых пустых строк
         printf '%s\n' "$iface" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
@@ -291,7 +422,7 @@ apply_to_server() {
         # protection, а клиентские конфиги уже перевыпущены без неё — не
         # подключится никто, и доктор до недавнего времени показывал ok.
         rm -f "$v3f"
-        log "Убран прежний $v3f — у профиля нет параметров 3.0"
+        log "Убран прежний $v3f — у профиля нет параметров 3.x"
     fi
     log "Применено к $name ($conf)"
 }
@@ -333,7 +464,7 @@ if [ "$APPLY" = 1 ]; then
             ip link del "$i" 2>/dev/null || true
             systemctl start "${unit_pfx}${i}" || {
                 err "Не удалось поднять ${unit_pfx}${i}"
-                [ "$live_any" = 1 ] && apply_failed=1
+                if [ "$live_any" = 1 ] || [ "${MIGRATE:-0}" = 1 ]; then apply_failed=1; fi
                 # завершающий true обязателен: группа — правая часть ||,
                 # и её ненулевой статус под set -e уронил бы скрипт
                 true
@@ -351,11 +482,26 @@ if [ "$APPLY" = 1 ]; then
     # <iface>.v3 на ExecStartPost. Если перезапуск не случился или UAPI
     # отказал, файлы будут правильные, а туннель — прежний. Снаружи это
     # расхождение не видно, поэтому проверяем и говорим вслух.
-    if [ "$V3" = 1 ] && [ -n "$V3_BLOCK" ] && [ "$unit_present" = 1 ] \
+    if [ "$V3" = 1 ] && { [ -n "$V3_BLOCK" ] || [ "${MIGRATE:-0}" = 1 ]; } && [ "$unit_present" = 1 ] \
         && [ "$unit_pfx" = "awg3@" ]; then
         v3_uapi="$(dirname "$(readlink -f "$0")")/awg-uapi.py"
         [ -f "$v3_uapi" ] || v3_uapi="/opt/awg3/awg-uapi.py"
+        verify_profile="${MIGRATE:-0}"
+        case "$V3_BLOCK" in
+            *random_trailers=*|*disable_cookies=*) verify_profile=1 ;;
+        esac
         for i in $ifaces; do
+            if [ "$verify_profile" = 1 ]; then
+                expected="$AWG_DIR/$i.v3"
+                # При возврате к router/low без полей 3.1 файл удаляется.
+                # Убеждаемся, что демон тоже сбросил оба флага и защиту заголовка.
+                [ -n "$V3_BLOCK" ] || expected=/dev/null
+                if ! python3 "$v3_uapi" verify "$i" "$expected"; then
+                    err "Демон $i не подтвердил профиль awg3"
+                    apply_failed=1
+                fi
+                continue
+            fi
             live=""
             [ -f "$v3_uapi" ] && live="$(python3 "$v3_uapi" show "$i" 2>/dev/null || true)"
             case "$live" in
@@ -376,7 +522,7 @@ if [ "$APPLY" = 1 ]; then
                     if [ -n "$_want" ] && [ -n "$_got" ] \
                        && [ "$(printf '%s' "$_want" | cut -c1-8)" != "$_got" ]; then
                         err "У демона ($i) ЧУЖОЙ ключ header protection: $_got вместо $(printf '%s' "$_want" | cut -c1-8)"
-                        err "   сервер и выданные конфиги не сойдутся — повтори с --v3 --apply"
+                        err "   сервер и выданные конфиги не сойдутся — повтори с --v3 --reapply"
                         apply_failed=1
                     else
                         log "Параметры 3.0 приняты демоном ($i)"
@@ -388,7 +534,8 @@ if [ "$APPLY" = 1 ]; then
         done
     fi
     if [ "$apply_failed" = 0 ]; then
-        log "Готово. Клиентские конфиги синхронизируются автоматически (regen-all)."
+        layer=awg2; [ "$V3" = 1 ] && layer="${PROFILE_LAYER:-awg3}"
+        log "Готово. После смены параметров выполни awg-client regen-all $layer и раздай обновлённые конфиги."
     else
         err "НЕ ГОТОВО: профиль лёг в файлы, но до работающего туннеля не доехал."
         exit 3

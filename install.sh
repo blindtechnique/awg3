@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# install.sh — установщик VPN-сервера AmneziaWG 2.0 и 3.0.
+# install.sh — установщик VPN-сервера AmneziaWG 2.0 и 3.1. Существующие 3.0 сохраняются.
 #
 # Ставится на чистый сервер одной командой и живёт сам по себе: свои
 # интерфейсы, свои подсети, свой NAT, свой автозапуск. Никакими чужими
@@ -8,8 +8,8 @@
 #
 # ДВА СЛОЯ
 # --------
-#   2.0 — kernel-модуль amneziawg. Работает с любыми клиентами AmneziaWG.
-#   3.0 — userspace-демон amneziawg-go. Header protection, content padding,
+#   2.0 — kernel-модуль amneziawg. Для клиентов AmneziaWG 2.0.
+#   3.1 — userspace-демон amneziawg-go. Header protection, content padding,
 #         рандомизация таймингов. Требует свежих клиентских приложений.
 # Слои независимы: свои интерфейсы, порты и профили обфускации. Можно поднять
 # любой из них или оба сразу и выдавать клиентам то, что понимает их приложение.
@@ -27,13 +27,19 @@
 # явно через amneziawg-go.
 #
 # Флаги:
-#   --awg 2|3|both    какие версии поднять (по умолчанию спросит)
+#   --awg 2|3.1|both    какие версии поднять (по умолчанию спросит)
 #   --host HOST       домен или IP для Endpoint клиентских конфигов
 #   --preset X --template Y --fp Z --mtu N   обфускация без вопросов
-#   --preset3 X --template3 Y   обфускация ОТДЕЛЬНО для слоя 3.0. Пусто —
+#   --add31 [--plan] [--ports31 PORT] [--preset31 medium]
+#                     добавить 3.1 без смены старых профилей и ключей
+#                     --defaults оставляет админов и выбирает стандартные параметры
+#                     --template31, --fp31, --host31, --cookies31 on|off
+#   --awg31           прежний флаг, теперь 3.1 включён при создании awg3
+#   --disable-cookies on|off|omit   cookie-ответы нового профиля (on отключает их)
+#   --preset3 X --template3 Y   обфускация ОТДЕЛЬНО для слоя awg3. Пусто —
 #                     как у 2.0. Пресеты router и low объявлены без header
-#                     protection: на них слой 3.0 вырождается в 2.0.
-#   --ports A,B       зафиксировать UDP-порты (2.0,3.0), иначе рандомные
+#                     protection: RandomTrailers остаётся включённым у 3.1.
+#   --ports A,B       зафиксировать UDP-порты (2.0,3.1), иначе рандомные
 #   --dns "1.1.1.1, 8.8.8.8"   DNS, который получат клиенты
 #   --no-bot          не спрашивать про Telegram-бота
 #   --install-bot [токен chat_id]   доустановить бота после установки
@@ -69,7 +75,8 @@
 set -euo pipefail
 
 REPO_URL="https://github.com/blindtechnique/awg3"
-REPO_BRANCH="${AWG_REPO_BRANCH:-main}"
+REPO_BRANCH="${AWG_REPO_BRANCH:-beta}"
+export AWG_REPO_BRANCH="$REPO_BRANCH"
 DEST=/opt/awg3
 AWG_DIR=/etc/amnezia/amneziawg
 STATE="$DEST/install-state.env"
@@ -92,14 +99,9 @@ CLIENT_DIR="$DEST/clients"
 #     конфиге Jmin=926 при Jmax=762. Это не дефект серии, а отсутствие
 #     проверки Jmin < Jmax в модуле — наш генератор её держит сам (см. --mtu).
 #
-# amneziawg-go: v3.1.20260828 (b5928ef). Выбран не по «новее»: это ровно тот
-# go, против которого проверялся влитый PR #232, то есть 4569c4c + b5928ef —
-# пара, проверенная апстримом, а не наша догадка.
-# Цена названа вслух: issue #222 сообщает, что kmod-КЛИЕНТ v3.1.20260812 не
-# доводит хендшейк до go-СЕРВЕРА >= v3.1.20260813. Нас это задевает только в
-# комбинации «клиент на старом kernel-модуле + наш слой 3.0», которую мы и не
-# выдаём: 3.0 идёт свежим приложениям, остальным — 2.0.
-AWG_GO_REF="${AWG_GO_REF:-v3.1.20260828}"
+# Go 3.1, включая исправление смены S4 при первом чтении TUN (7a9b2d2).
+# Новые поля профиля включаются отдельно. Модуль слоя 2 остаётся прежним.
+AWG_GO_REF="${AWG_GO_REF:-v3.1.20261116}"
 # Утилиты обязаны совпадать с модулем не версией, а КОДИРОВКОЙ атрибутов.
 # Измерено прямо в пине 4569c4c: WG_GENL_VERSION там по-прежнему 3, H1..H4 в
 # политике остались NLA_U64 (netlink.c), а добавки серии 3.1 — RANDOM_TRAILERS
@@ -125,7 +127,7 @@ AWG_GO_REF="${AWG_GO_REF:-v3.1.20260828}"
 # .v3 через UAPI мы пока НЕ снимаем: он рабочий, а замена требует проверки на
 # живом сервере.
 AWG_TOOLS_REF="${AWG_TOOLS_REF:-v3.1.20260812}"
-GO_VER="${GO_VER:-1.24.4}"
+GO_VER="${GO_VER:-1.26.11}"
 SRC=/opt/src
 # Kernel-модуль: две РАЗНЫЕ переменные, и путать их нельзя.
 #
@@ -170,6 +172,7 @@ NO_BOT=0; RECONFIGURE=0; UPDATE=0; UNINSTALL=0; PLAN=0
 # ненулевым: «не подключится никто» с нулём автоматика читает как успех.
 _regen_failed=0
 INSTALL_BOT=0; REMOVE_BOT=0; ASSUME_YES=0
+CLI_TRAILERS=""; CLI_COOKIES=""
 CLI_VER=""; CLI_PRESET=""; CLI_TEMPLATE=""; CLI_FP=""; CLI_MTU=""; CLI_HOST=""
 # Слой 3.0 настраивается отдельно. Пусто = «взять как у 2.0» — так вели себя
 # все установки, сделанные до появления раздельных пресетов.
@@ -206,12 +209,28 @@ if [ ! -f "$SELF_DIR/bin/awg-client.sh" ]; then
     exec env AWG_NO_BOOTSTRAP=1 bash "$BOOT_DIR/repo/install.sh" "$@"
 fi
 REPO_DIR="$SELF_DIR"
+for arg in "$@"; do
+    if [ "$arg" = --add31 ]; then exec python3 -B "$REPO_DIR/bin/parallel31.py" "$@"; fi
+done
 
+STAGE_ENGINE=""
+if [ "$#" = 2 ] && [ "$1" = --prepare-go31 ]; then STAGE_ENGINE="$2"; shift 2; fi
 while [ $# -gt 0 ]; do
     case "$1" in
-        --awg)        CLI_VER="$2"; shift 2 ;;
+        --awg)        case "$2" in
+                          2|2.0) CLI_VER=2 ;;
+                          3|3.1) CLI_VER=3 ;;
+                          both) CLI_VER=both ;;
+                          *) echo "Укажи --awg 2, 3.1 или both" >&2; exit 2 ;;
+                      esac
+                      shift 2 ;;
         --host|--endpoint) CLI_HOST="$2"; shift 2 ;;
         --preset)     CLI_PRESET="$2"; shift 2 ;;
+        --awg31) CLI_TRAILERS=on; CLI_COOKIES=on; shift ;;
+        --random-trailers|--disable-cookies)
+            case "${2:-}" in on|off|omit) ;; *) echo "$1 ожидает on, off или omit" >&2; exit 2 ;; esac
+            if [ "$1" = --random-trailers ]; then CLI_TRAILERS="$2"; else CLI_COOKIES="$2"; fi
+            shift 2 ;;
         --preset3)    CLI_PRESET3="$2"; shift 2 ;;
         --template3)  CLI_TEMPLATE3="$2"; shift 2 ;;
         --template)   CLI_TEMPLATE="$2"; shift 2 ;;
@@ -436,26 +455,35 @@ install_base_deps() {
 }
 
 install_go() {
-    if command -v go >/dev/null 2>&1; then
-        log "Go уже установлен: $(go version | awk '{print $3}')"
+    local version arch sha root stage
+    version="$(GOTOOLCHAIN=local go env GOVERSION 2>/dev/null || true)"
+    if [[ "$version" =~ ^go1\.([0-9]+) ]] && (( BASH_REMATCH[1] >= 25 )); then
+        log "Использую $version"
         return 0
     fi
-    local arch tgz url
     case "$(uname -m)" in
-        x86_64|amd64) arch=amd64 ;;
-        aarch64|arm64) arch=arm64 ;;
+        x86_64|amd64) arch=amd64; sha=9849f4e04ee35303714e34fbc3ac8ab44ea3e448a95aa182f91e3b9b79c710ec ;;
+        aarch64|arm64) arch=arm64; sha=6c2f29b458b5add0835f18b776f69c8881a6d88428f1484a6da55755e620757e ;;
         *) err "неизвестная архитектура $(uname -m)"; return 1 ;;
     esac
-    tgz="go${GO_VER}.linux-${arch}.tar.gz"
-    url="https://go.dev/dl/${tgz}"
-    log "Go ${GO_VER}: скачиваю…"
-    curl -fsSL -o "/tmp/$tgz" "$url"
-    rm -rf /usr/local/go
-    tar -C /usr/local -xzf "/tmp/$tgz"
-    rm -f "/tmp/$tgz"
-    ln -sf /usr/local/go/bin/go /usr/local/bin/go
-    ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
-    log "Go установлен: $(go version | awk '{print $3}')"
+    if [ "$GO_VER" != 1.26.11 ]; then
+        sha="${GO_SHA256:?для другого GO_VER укажи GO_SHA256}"
+    fi
+    root="$SRC/toolchains/go$GO_VER-$arch"
+    if [ ! -x "$root/bin/go" ]; then
+        mkdir -p "$SRC/toolchains"
+        stage="$(mktemp -d "$SRC/toolchains/build.XXXXXXXX")"
+        (
+            trap 'rm -rf -- "$stage"' EXIT
+            cd "$stage"
+            curl -fsSL -o go.tar.gz "https://go.dev/dl/go$GO_VER.linux-$arch.tar.gz"
+            printf '%s  go.tar.gz\n' "$sha" | sha256sum -c -
+            tar -xzf go.tar.gz
+            mv -T go "$root"
+        )
+    fi
+    export PATH="$root/bin:$PATH"
+    go version
 }
 
 # amneziawg-tools нужны обоим слоям: ими читается состояние интерфейса и
@@ -730,7 +758,17 @@ install_awg_go() {
             return 0
         fi
         log "amneziawg-go ${cur:-?} → $AWG_GO_REF: пересборка…"
-        AWG_GO_REBUILT=1
+    fi
+    if [ -n "${STAGE_ENGINE:-}" ]; then
+        local dep
+        for dep in git make gcc curl; do
+            if ! command -v "$dep" >/dev/null; then
+                export NEEDRESTART_MODE=l DEBIAN_FRONTEND=noninteractive
+                apt-get update -qq
+                apt-get install -y -qq git make gcc curl
+                break
+            fi
+        done
     fi
     install_go
     log "amneziawg-go ($AWG_GO_REF): сборка из исходников…"
@@ -744,9 +782,43 @@ install_awg_go() {
         https://github.com/amnezia-vpn/amneziawg-go.git "$SRC/amneziawg-go" || {
         err "не удалось получить amneziawg-go @ $AWG_GO_REF"; return 1; }
     ( cd "$SRC/amneziawg-go" && make -s >/dev/null )
-    install -m0755 "$SRC/amneziawg-go/amneziawg-go" /usr/local/bin/amneziawg-go
-    command -v amneziawg-go >/dev/null || { err "amneziawg-go не собрался"; return 1; }
+    if [ -n "${STAGE_ENGINE:-}" ]; then
+        install -m0755 "$SRC/amneziawg-go/amneziawg-go" "$STAGE_ENGINE"
+        "$STAGE_ENGINE" --version
+        return
+    fi
+    local dest=/usr/local/bin/amneziawg-go stage
+    stage="$(mktemp -d /usr/local/bin/.awg-go.XXXXXXXX)"
+    install -m0755 "$SRC/amneziawg-go/amneziawg-go" "$stage/new"
+    "$stage/new" --version >/dev/null
+    if [ -f "$dest" ]; then
+        cp -pL "$dest" "$stage/previous"
+    fi
+    mv -f "$stage/new" "$dest"
+    AWG_GO_STAGE="$stage"
     log "amneziawg-go готов"
+}
+
+finish_go_start() {
+    local action="$1" unit="$2" stage="${AWG_GO_STAGE:-}"
+    local -a units=("$unit")
+    if [ "$action" = restart ] && [ "${LAYER31:-0}" = 1 ]; then units+=("awg3@$IFACE31"); fi
+    if systemctl "$action" "${units[@]}"; then
+        if [ -n "$stage" ]; then
+            rm -f "$stage/previous"
+            rmdir "$stage"
+            AWG_GO_STAGE=""
+        fi
+        return 0
+    fi
+    err "Не удалось запустить $unit"
+    if [ -n "$stage" ] && [ -f "$stage/previous" ]; then
+        err "Возвращаю предыдущий бинарник amneziawg-go"
+        mv -f "$stage/previous" /usr/local/bin/amneziawg-go || return 1
+        rmdir "$stage"
+        systemctl restart "${units[@]}" || err "Повторный запуск $unit не удался, проверь journalctl"
+    fi
+    return 1
 }
 
 # ── раскладка кода ───────────────────────────────────────────────────────────
@@ -935,9 +1007,9 @@ plan_services() {
             echo > /dev/tty
             case "${AWG_VER:-both}" in
                 2) ask_port ans2 "слоя 2.0" "" ;;
-                3) ask_port ans3 "слоя 3.0" "" ;;
+                3) ask_port ans3 "слоя $(primary_version)" "" ;;
                 *) ask_port ans2 "слоя 2.0" ""
-                   ask_port ans3 "слоя 3.0" "$ans2" ;;
+                   ask_port ans3 "слоя $(primary_version)" "$ans2" ;;
             esac
         fi
         # Случайный выбирается с исключением уже названного: иначе рандом мог
@@ -954,7 +1026,7 @@ plan_services() {
     # маршрута по умолчанию (IPv6-only, контейнер) ip отдаёт 2 и убивал первую
     # установку прямо здесь. Пустой WAN законен — он лишь подсказка для NAT.
     WAN="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1); exit}' || true)"
-    log "Порты: 2.0 → $PORT2, 3.0 → $PORT3 (закрепляются навсегда)"
+    log "Порты: 2.0 → $PORT2, $(primary_version) → $PORT3 (закрепляются навсегда)"
 }
 
 write_services() {
@@ -987,6 +1059,10 @@ write_services() {
         # От этого зависят имя юнита, способ применения параметров 3.0 и
         # проверки в диагностике, поэтому значение живёт здесь.
         echo "KMOD3='$KMOD3'"
+        if [ "${LAYER31:-0}" = 1 ]; then
+            printf "LAYER31=1\nIFACE31=%s\nSUBNET31=%s\nPORT31=%s\nMTU31=%s\n" \
+                "$IFACE31" "$SUBNET31" "$PORT31" "$MTU31"
+        fi
     } > "$SERVICES"
     chmod 600 "$SERVICES"
 }
@@ -1013,8 +1089,8 @@ build_iface() {  # build_iface <имя> <подсеть> <порт> <mtu> <сл�
     fi
     umask 077
     {
-        echo "# awg3 — серверный интерфейс $name (слой ${layer}.0)"
-        [ "$layer" = 3 ] && echo "# Параметры 3.0 лежат отдельно в ${name}.v3: awg setconf их не понимает."
+        echo "# awg3 — серверный интерфейс $name"
+        [ "$layer" = 3 ] && echo "# Параметры 3.x применяются отдельно из ${name}.v3 через UAPI."
         echo "[Interface]"
         echo "PrivateKey = $priv"
         echo "Address = ${subnet}.1/24"
@@ -1120,6 +1196,10 @@ gen_obfuscation() {
     # открытом виде, чего у WireGuard на проводе нет вовсе. Пул доменов и есть
     # обещанное умолчание.
     local mode2 mode3
+    local -a options3=()
+    if [ ! -s "$AWG_DIR/obfuscation3.env" ]; then
+        options3+=(--random-trailers on --disable-cookies "${CLI_COOKIES:-on}")
+    fi
     mode2="$(obf_mode "$AWG_DIR/obfuscation.env")"
     mode3="$(obf_mode "$AWG_DIR/obfuscation3.env")"
     if [ "$LAYER2" = 1 ]; then
@@ -1129,10 +1209,10 @@ gen_obfuscation() {
             "$mode2"
     fi
     if [ "$LAYER3" = 1 ]; then
-        log "Профиль обфускации 3.0: preset=$P3 template=${T3:-default}"
+        log "Профиль обфускации $(primary_version): preset=$P3 template=${T3:-default}"
         AWG_CONFS="$AWG_DIR/${IFACE3}.conf" "$DEST/awg-obfuscation.sh" --v3 \
             --preset "$P3" ${T3:+--template "$T3"} --fp "$F" --mtu "$MTU3" \
-            "$mode3"
+            "$mode3" "${options3[@]}"
     fi
 }
 
@@ -1155,9 +1235,10 @@ enable_units() {
         systemctl enable "$u3" >/dev/null 2>&1 || true
         systemctl stop "$u3" 2>/dev/null || true
         ip link del "$IFACE3" 2>/dev/null || true
-        systemctl start "$u3" || {
-            err "слой 3.0 не стартовал. Последние строки журнала:"
+        finish_go_start start "$u3" || {
+            err "слой awg3 не стартовал. Последние строки журнала:"
             journalctl -u "$u3" -n 12 --no-pager 2>/dev/null | sed 's/^/    /' >&2
+            return 1
         }
     fi
     # статистика и авто-удаление временных клиентов
@@ -1202,8 +1283,18 @@ _deploy_bot() {  # _deploy_bot <токен> <админы>
     log "Бот запущен. Напиши ему /start"
 }
 
+refresh_bot() {
+    local -a flags=(--refresh-bot)
+    if [ "${ASSUME_YES:-0}" = 1 ]; then flags+=(--defaults); fi
+    python3 -B "$REPO_DIR/bin/parallel31.py" "${flags[@]}"
+}
+
 install_bot_only() {
     installed || { err "сначала установка: bash install.sh"; exit 1; }
+    if [ -f /etc/systemd/system/awg-bot.service ] && [ -z "$CLI_BOT_TOKEN$CLI_BOT_ADMINS" ]; then
+        refresh_bot
+        return
+    fi
     local t="$CLI_BOT_TOKEN" a="$CLI_BOT_ADMINS"
     [ -n "$t" ] || ask_str t "Токен бота (от @BotFather): " ""
     [ -n "$a" ] || ask_str a "Твой chat_id (узнать: @userinfobot): " ""
@@ -1223,6 +1314,7 @@ remove_bot_only() {
 ask_bot() {
     [ "$NO_BOT" = 1 ] && return 0
     BOT_INSTALL=0; BOT_TOKEN=""; BOT_ADMINS=""
+    if [ -f /etc/systemd/system/awg-bot.service ]; then BOT_INSTALL=1; return; fi
     has_tty || return 0
     echo > /dev/tty
     echo "Telegram-бот управляет клиентами, показывает статистику и делает" > /dev/tty
@@ -1259,7 +1351,7 @@ ask_params() {
         echo > /dev/tty
         echo "   1) 2.0        — kernel-модуль. Работает с любыми клиентами" > /dev/tty
         echo "                   AmneziaWG, включая старые сборки." > /dev/tty
-        echo "   2) 3.0        — header protection, content padding, рандомные" > /dev/tty
+        echo "   2) $(primary_version)        — header protection, content padding, рандомные" > /dev/tty
         echo "                   тайминги. Датапас userspace (amneziawg-go)." > /dev/tty
         echo "                   Нужны свежие клиентские приложения." > /dev/tty
         echo "   3) обе сразу  — два независимых слоя." > /dev/tty
@@ -1309,21 +1401,21 @@ ask_params() {
         # получает профиль без его главных признаков и идёт искать поломку.
         if [ "$AWG_VER" != 2 ]; then
             echo > /dev/tty
-            echo "  Обфускация слоя 3.0 — отдельно от слоя 2.0" > /dev/tty
+            echo "  Обфускация слоя $(primary_version) — отдельно от слоя 2.0" > /dev/tty
             echo > /dev/tty
             echo "   1) router    2) low    3) medium [по умолчанию]" > /dev/tty
             echo "   4) high      5) paranoid" > /dev/tty
             echo > /dev/tty
             echo "   ⚠️  router и low — БЕЗ header protection, паддинга и" > /dev/tty
-            echo "       таймингов: слой 3.0 на них работает как 2.0." > /dev/tty
-            echo "       Полный набор 3.0 начинается с medium." > /dev/tty
+            echo "       таймингов. Опции 3.1 задаются отдельно." > /dev/tty
+            echo "       Полный набор функций начинается с medium." > /dev/tty
             ask_pick P3 3 "1 2 3 4 5"
             case "$P3" in 1) PRESET3=router ;; 2) PRESET3=low ;; 4) PRESET3=high ;; 5) PRESET3=paranoid ;; *) PRESET3=medium ;; esac
             case "$PRESET3" in
-                router|low) log "Выбран $PRESET3: слой 3.0 будет без header protection" ;;
+                router|low) log "Выбран $PRESET3: слой awg3 будет без header protection" ;;
             esac
             echo > /dev/tty
-            echo "  Маскировка слоя 3.0:" > /dev/tty
+            echo "  Маскировка слоя awg3:" > /dev/tty
             echo "   0) как у 2.0 [по умолчанию]  1) quic  2) tls  3) web  4) voip  5) dns  6) mixed" > /dev/tty
             ask_pick T3 0 "0 1 2 3 4 5 6"
             case "$T3" in 1) TEMPLATE3=quic ;; 2) TEMPLATE3=tls ;; 3) TEMPLATE3=web ;; 4) TEMPLATE3=voip ;; 5) TEMPLATE3=dns ;; 6) TEMPLATE3=mixed ;; *) TEMPLATE3="$TEMPLATE" ;; esac
@@ -1371,6 +1463,9 @@ uninstall_all() {
     # Слой 3.0 обслуживает awg3@, но на сервере, который когда-то жил с
     # KMOD3=1, его поднимал awg-quick@ — гасим оба, иначе удаление оставляет
     # включённый юнит на интерфейс, которого больше нет.
+    if [ "${LAYER31:-0}" = 1 ]; then
+        systemctl disable --now "awg3@$IFACE31" || return 1
+    fi
     i="${IFACE3:-awg3}"
     systemctl disable --now "awg3@$i" "awg-quick@$i" 2>/dev/null || true
     ip link del "$i" 2>/dev/null || true
@@ -1380,7 +1475,7 @@ uninstall_all() {
     systemctl daemon-reload
 
     # правила NAT, которые могли остаться от невыгруженного интерфейса
-    for s in "${SUBNET2:-}" "${SUBNET3:-}"; do
+    for s in "${SUBNET2:-}" "${SUBNET3:-}" "${SUBNET31:-}"; do
         [ -n "$s" ] || continue
         while iptables -w -t nat -C POSTROUTING -s "${s}.0/24" -o "${WAN:-eth0}" -j MASQUERADE 2>/dev/null; do
             iptables -w -t nat -D POSTROUTING -s "${s}.0/24" -o "${WAN:-eth0}" -j MASQUERADE
@@ -1421,31 +1516,42 @@ uninstall_all() {
     log "✅ Удалено. Go и системные пакеты (git, make, gcc) остались — они общего назначения."
 }
 
+primary_version() {
+    local profile="$AWG_DIR/obfuscation3.env"
+    if [ ! -s "$profile" ]; then
+        echo 3.1
+    elif grep -Eq "^AWG_RandomTrailers=['\"]?on['\"]?[[:space:]]*$" "$profile"; then
+        echo 3.1
+    else
+        echo 3.0
+    fi
+}
+
 do_update() {
     installed || { err "нечего обновлять — сначала установка"; exit 1; }
-    log "Обновление кода (обфускация, порты и клиенты НЕ трогаются)…"
     # shellcheck disable=SC1090
     . "$SERVICES"
+    if [ "${ASSUME_YES:-0}" != 1 ] && [ -t 0 ] && [ "${LAYER31:-0}" != 1 ] &&
+       { [ "${LAYER3:-0}" != 1 ] || [ "$(primary_version)" != 3.1 ]; }; then
+        local answer
+        read -rp "Добавить независимый профиль 3.1 без перезапуска действующих туннелей? [д/Н] " answer || return 1
+        case "${answer,,}" in
+            y|yes|д|да) exec python3 -B "$REPO_DIR/bin/parallel31.py" --add31 ;;
+        esac
+    fi
     deploy_files
     setup_stats
-    if [ -f /etc/systemd/system/awg-bot.service ]; then
-        mkdir -p "$DEST/bot"; cp "$REPO_DIR/bot/awg_bot.py" "$DEST/bot/"
-        [ -d "$DEST/venv" ] && "$DEST/venv/bin/pip" install -q -r "$REPO_DIR/bot/requirements.txt" 2>/dev/null || true
-        systemctl restart awg-bot 2>/dev/null || true
-        log "Бот обновлён и перезапущен"
-    fi
+    if [ -f /etc/systemd/system/awg-bot.service ]; then refresh_bot; fi
     if [ "${LAYER3:-0}" = 1 ]; then
         install_awg_go
         # Пересобранный бинарник не подхватывается сам: демон уже запущен из
         # старого. Перезапускаем — короткий разрыв туннелей 3.0, но иначе
         # обновление датапаса не имело бы смысла.
-        if [ "${AWG_GO_REBUILT:-0}" = 1 ]; then
-            log "Перезапуск слоя 3.0 на новом датапасе…"
-            systemctl restart "awg3@${IFACE3:-awg3}" || \
-                err "не удалось перезапустить awg3@${IFACE3:-awg3}"
+        if [ -n "${AWG_GO_STAGE:-}" ]; then
+            finish_go_start restart "awg3@${IFACE3:-awg3}" || return 1
         fi
     fi
-    log "✅ Готово. Выданные клиенты работают как раньше."
+    log "Обновление завершено. Выданные профили сохранены."
 }
 
 # ── меню при запуске без флагов на установленном сервере ─────────────────────
@@ -1591,6 +1697,9 @@ plan_report() {
             return 2
         fi
         log "План: ПЕРВАЯ УСТАНОВКА"
+        if [ "$pl3" = 1 ]; then
+            echo "Профиль awg3   RandomTrailers=on   DisableCookies=${CLI_COOKIES:-on}"
+        fi
         echo
         echo "  Будет создано:"
         echo "    ! пакеты сборки (apt-get) и утилиты amneziawg-tools"
@@ -1621,6 +1730,12 @@ plan_report() {
     m2="$(obf_mode "$AWG_DIR/obfuscation.env")"
     m3="$(obf_mode "$AWG_DIR/obfuscation3.env")"
 
+    local version3
+    version3="$(primary_version)"
+    if [ "$pl3" = 1 ] && [ "$UPDATE" != 1 ] && [ ! -s "$AWG_DIR/obfuscation3.env" ]; then
+        echo "Профиль awg3   RandomTrailers=on   DisableCookies=${CLI_COOKIES:-on}"
+    fi
+    if [ "${LAYER31:-0}" = 1 ]; then echo "Отдельный 3.1   $IFACE31   UDP $PORT31"; fi
     # Флаги, которые на установленном сервере не доедут никуда. Молча их
     # проглотить — то же вранье, только тихое: владелец решит, что параметры
     # он уже поменял. ask_params (для первой группы) и plan_services (для
@@ -1680,7 +1795,7 @@ plan_report() {
     echo "  Не изменится:"
     printf '    ✓ порты          '
     [ "$show2" = 1 ] && printf '2.0 %s   ' "${PORT2:-?}"
-    [ "$show3" = 1 ] && printf '3.0 %s' "${PORT3:-?}"
+    [ "$show3" = 1 ] && printf '%s %s' "$version3" "${PORT3:-?}"
     printf '\n'
     printf '    ✓ подсети        '
     [ "$show2" = 1 ] && printf '%s.0/24  ' "${SUBNET2:-?}"
@@ -1696,15 +1811,15 @@ plan_report() {
     fi
     if [ "$UPDATE" = 1 ]; then
         [ "${LAYER2:-0}" = 1 ] && echo "    ✓ профиль обфускации 2.0"
-        [ "${LAYER3:-0}" = 1 ] && echo "    ✓ профиль обфускации 3.0"
+        [ "${LAYER3:-0}" = 1 ] && echo "    ✓ профиль обфускации ${version3}"
         # Перечисляем только поднятые слои: строка «3.0: 0» на сервере, где
         # слоя 3.0 нет, — тот же сорт вранья, что и умолчание.
         if [ "${LAYER2:-0}" = 1 ] && [ "${LAYER3:-0}" = 1 ]; then
-            echo "    ✓ конфиги клиентов 2.0: $n2, 3.0: $n3 — не пересоздаются"
+            echo "    ✓ конфиги клиентов 2.0: $n2, ${version3}: $n3 — не пересоздаются"
         elif [ "${LAYER2:-0}" = 1 ]; then
             echo "    ✓ конфиги клиентов 2.0: $n2 — не пересоздаются"
         else
-            echo "    ✓ конфиги клиентов 3.0: $n3 — не пересоздаются"
+            echo "    ✓ конфиги клиентов ${version3}: $n3 — не пересоздаются"
         fi
         echo "    ✓ kernel-модуль и утилиты amneziawg-tools"
         [ "${LAYER2:-0}" = 1 ] && echo "    ✓ слой 2.0 не перезапускается"
@@ -1712,11 +1827,11 @@ plan_report() {
         [ "$pl2" = 1 ] && [ "$m2" = --reapply ] && \
             echo "    ✓ профиль обфускации 2.0 (применяется существующий)"
         [ "$pl3" = 1 ] && [ "$m3" = --reapply ] && \
-            echo "    ✓ профиль обфускации 3.0 (применяется существующий)"
+            echo "    ✓ профиль обфускации ${version3} (применяется существующий)"
         [ "$pl2" = 1 ] && [ "$m2" = --reapply ] && \
             echo "    ✓ конфиги клиентов 2.0: $n2 — пересоздаются с тем же содержимым"
         [ "$pl3" = 1 ] && [ "$m3" = --reapply ] && \
-            echo "    ✓ конфиги клиентов 3.0: $n3 — пересоздаются с тем же содержимым"
+            echo "    ✓ конфиги клиентов ${version3}: $n3 — пересоздаются с тем же содержимым"
     fi
     echo
 
@@ -1729,7 +1844,7 @@ plan_report() {
     if [ "$UPDATE" = 1 ]; then
         [ "${LAYER3:-0}" = 1 ] && echo "    ! датапас amneziawg-go: $(plan_go)"
         [ "${LAYER3:-0}" = 1 ] && \
-            echo "      при пересборке слой 3.0 перезапускается — короткий разрыв туннелей"
+            echo "      при пересборке слой ${version3} перезапускается — короткий разрыв туннелей"
     else
         # install_tools в main() вызывается ВСЕГДА, install_kmod — только под
         # слой 2.0, install_awg_go — только под 3.0. Отчёт повторяет это, иначе
@@ -1753,23 +1868,23 @@ plan_report() {
             echo "      их придётся выпустить заново через awg-client"
         fi
         if [ -n "$kmod3_was" ] && [ "$pl3" = 1 ]; then
-            echo "    ! слой 3.0 возвращается с kernel-датапаса на userspace:"
+            echo "    ! слой ${version3} возвращается с kernel-датапаса на userspace:"
             echo "      awg-quick@${IFACE3:-awg3} гасится, поднимается awg3@${IFACE3:-awg3},"
             echo "      в services.env ляжет KMOD3=0. Порт, подсеть и ключи прежние —"
-            echo "      выданные конфиги 3.0 остаются рабочими"
+            echo "      выданные конфиги ${version3} остаются рабочими"
         fi
         if [ "$pl2" = 1 ] && [ "$m2" = --apply ]; then
             echo "    ! профиль обфускации 2.0 — НОВЫЙ"
             echo "    ! конфиги клиентов 2.0: $n2 — все перестанут подключаться"
         fi
         if [ "$pl3" = 1 ] && [ "$m3" = --apply ]; then
-            echo "    ! профиль обфускации 3.0 — НОВЫЙ"
-            echo "    ! конфиги клиентов 3.0: $n3 — все перестанут подключаться"
+            echo "    ! профиль обфускации ${version3} — НОВЫЙ"
+            echo "    ! конфиги клиентов ${version3}: $n3 — все перестанут подключаться"
         fi
         [ "$pl2" = 1 ] && [ "$m2" = --reapply ] && [ "$pl3" = 1 ] && [ "$m3" = --apply ] && \
             echo "    (слой 2.0 при этом не затрагивается)"
         [ "$pl3" = 1 ] && [ "${LAYER3:-0}" = 0 ] && \
-            echo "    ! слой 3.0 добавляется к существующей установке"
+            echo "    ! слой ${version3} добавляется к существующей установке"
         [ "$pl2" = 1 ] && [ "${LAYER2:-0}" = 0 ] && \
             echo "    ! слой 2.0 добавляется к существующей установке"
         # --awg с одним слоем на сервере, где подняты оба, — тихое отключение
@@ -1781,9 +1896,9 @@ plan_report() {
             echo "      обслуживать — конфиги 2.0 ($n2 шт.) больше не выпускаются"
         fi
         if [ "$pl3" = 0 ] && [ "${LAYER3:-0}" = 1 ]; then
-            echo "    ! слой 3.0 ОТКЛЮЧАЕТСЯ: в services.env ляжет LAYER3=0"
+            echo "    ! слой ${version3} ОТКЛЮЧАЕТСЯ: в services.env ляжет LAYER3=0"
             echo "      туннель останется поднятым, но awg-client перестанет его"
-            echo "      обслуживать — конфиги 3.0 ($n3 шт.) больше не выпускаются"
+            echo "      обслуживать — конфиги ${version3} ($n3 шт.) больше не выпускаются"
         fi
     fi
     echo
@@ -1797,7 +1912,7 @@ plan_report() {
         echo "    ✗ apt-get: обновление пакеты не трогает вовсе"
     else
         [ "$pl2" = 1 ] && [ "$m2" = --reapply ] && echo "    ✗ перевыпуск профиля обфускации 2.0"
-        [ "$pl3" = 1 ] && [ "$m3" = --reapply ] && echo "    ✗ перевыпуск профиля обфускации 3.0"
+        [ "$pl3" = 1 ] && [ "$m3" = --reapply ] && echo "    ✗ перевыпуск профиля обфускации ${version3}"
         echo "    ✗ смена портов, подсетей и ключей"
     fi
     echo
@@ -1832,6 +1947,29 @@ plan_entry() {
 
 # ── main ─────────────────────────────────────────────────────────────────────
 main() {
+    if [ -n "$STAGE_ENGINE" ]; then
+        umask 022
+        SRC="$(mktemp -d)"
+        trap 'rm -rf -- "$SRC"' EXIT
+        install_awg_go
+        return
+    fi
+    if [ -n "$CLI_TRAILERS$CLI_COOKIES" ]; then
+        if [ "$UPDATE$UNINSTALL$INSTALL_BOT$REMOVE_BOT" != 0000 ] ||
+           [ -e "$AWG_DIR/obfuscation3.env" ] || [ -e "$AWG_DIR/obfuscation3.meta" ] ||
+           compgen -G "$DEST/clients/awg3/*-am.conf" >/dev/null ||
+           { [ -f "$STATE" ] && [ "$RECONFIGURE" != 1 ]; } ||
+           { installed && [ "$RECONFIGURE" != 1 ]; }; then
+            err "Флаги 3.1 доступны при создании слоя awg3. Обновление сохраняет выданные профили."
+            err "Для смены существующего профиля см. инструкцию миграции в README."
+            exit 2
+        fi
+        if [ "$CLI_VER" != 3 ] && [ "$CLI_VER" != both ]; then
+            err "Для флагов 3.1 задай --awg 3 или --awg both"; exit 2
+        fi
+        [ "${CLI_TRAILERS:-on}" = on ] || { err "Новый awg3 требует RandomTrailers=on"; exit 2; }
+        echo "Все клиенты этого интерфейса должны поддерживать выбранные параметры."
+    fi
     # План — раньше всего остального. Ниже уже стоят ветки, которые делают
     # настоящую работу (--update, --uninstall, меню), и план, дошедший до них,
     # сделал бы то, о чём его просили только рассказать.
@@ -1893,6 +2031,12 @@ main() {
     # каждый клиент, выданный ПОСЛЕ прогона, получал адрес прежней машины.
     ENDPOINT="$(endpoint_final)"
 
+    if [ "${LAYER31:-0}" = 1 ] && [ "$LAYER3" != 1 ]; then
+        err "Для установленного awg31 нужен userspace. Сохраните слой 3.x."; exit 2
+    fi
+    if [ "${LAYER31:-0}" = 1 ] && { [ "$PORT2" = "$PORT31" ] || [ "$PORT3" = "$PORT31" ]; }; then
+        err "UDP-порт $PORT31 уже закреплён за awg31"; exit 2
+    fi
     install_tools
     if [ "$LAYER2" = 1 ]; then
         install_kmod || {
@@ -1924,18 +2068,20 @@ main() {
         err "и раздай клиентам обновлённые конфиги."
     fi
 
-    if [ "${AWG_BOT_INSTALL:-0}" = 1 ] && [ -n "${AWG_BOT_TOKEN:-}" ]; then
+    if [ -f /etc/systemd/system/awg-bot.service ]; then
+        refresh_bot
+    elif [ "${AWG_BOT_INSTALL:-0}" = 1 ] && [ -n "${AWG_BOT_TOKEN:-}" ]; then
         _deploy_bot "$AWG_BOT_TOKEN" "$AWG_BOT_ADMINS"
     fi
 
     echo
     log "✅ Готово. Адрес сервера: $ENDPOINT"
     [ "$LAYER2" = 1 ] && log "   слой 2.0: $IFACE2, порт $PORT2, подсеть ${SUBNET2}.0/24"
-    [ "$LAYER3" = 1 ] && log "   слой 3.0: $IFACE3, порт $PORT3, подсеть ${SUBNET3}.0/24"
+    [ "$LAYER3" = 1 ] && log "   слой $(primary_version): $IFACE3, порт $PORT3, подсеть ${SUBNET3}.0/24"
     echo
     log "Дальше — команда  awg3  (меню управления из-под root)."
     [ "$LAYER2" = 1 ] && log "  awg-client add myphone awg2   # клиент 2.0"
-    [ "$LAYER3" = 1 ] && log "  awg-client add laptop  awg3   # клиент 3.0"
+    [ "$LAYER3" = 1 ] && log "  awg-client add laptop  awg3   # клиент $(primary_version)"
     log "  awg-doctor                    # проверка связности"
     # Ненулевой код в самом конце: всё сказано, подсказки напечатаны, но для
     # автоматики этот прогон обязан считаться неуспешным.

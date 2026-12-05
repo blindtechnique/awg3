@@ -219,6 +219,16 @@ LISTRC["v"] = 0
 
 print("\n== 6. «Новые сигнатуры» тоже спрашивают ================================")
 STARTED.clear()
+profile = os.path.join(os.path.dirname(SVCENV), "obfuscation3.env")
+with open(profile, "w", encoding="utf-8") as stream:
+    stream.write("AWG_RandomTrailers='on'\n")
+chk("новый профиль в меню", B.service_title("awg3"), "AmneziaWG 3.1")
+with open(profile, "w", encoding="utf-8") as stream:
+    stream.write("AWG_Jc='4'\n")
+chk("старый профиль в меню", B.service_title("awg3"), "AmneziaWG 3.0")
+os.unlink(profile)
+for mode in ("on", "omit"):
+    inc("старые кнопки не меняют профиль", cb("obf:31:go:" + mode), "устарела")
 t = cb("obf:regen:3")
 inc("экран последствий показан", t, "перестанут работать")
 inc("сказано, что пресет прежний", t, "Пресет остаётся прежним")
@@ -255,6 +265,25 @@ inc("кнопка смены пресета", flat, "reconf:preset")
 inc("перегенерация названа честно", flat, "Новые сигнатуры")
 
 print()
+noinc("без отдельного слоя кнопки нет", flat, "parallel31:show")
+with open(SVCENV, "a", encoding="utf-8") as state:
+    state.write("LAYER31=1\n")
+cb("obf:menu")
+inc("отдельное управление", str(KB[-1]), "parallel31:show")
+cb("awg:menu")
+inc("выбор при выдаче", str(KB[-1]), "awgver:31" if IS_AZ else "awgsvc:awg31")
+if IS_AZ:
+    cb("awgver:31")
+    for svc in ("antizapret31", "vpn31"):
+        inc("тип туннеля", str(KB[-1]), "awgsvc:" + svc)
+cb("parallel31:ask:medium")
+inc("подтверждение отдельной смены", str(KB[-1]), "parallel31:go:medium")
+cb("parallel31:go:medium")
+cmd = STARTED[-1][1][2]
+inc("отдельный профиль", cmd, "--v31 --regenerate")
+inc("пересборка только нового слоя", cmd, "regen-all awg31;")
+noinc("без смены основного профиля", cmd, "--v3 ")
+noinc("без подмены пути", cmd, "AWG3_AZ_CONF=")
 if FAIL:
     print("=== ЕСТЬ ПАДЕНИЯ: %d ===" % len(FAIL))
     sys.exit(1)

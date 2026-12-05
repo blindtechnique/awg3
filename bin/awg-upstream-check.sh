@@ -179,7 +179,7 @@ add_row() {  # add_row <что> <установлено> <доступно> <е�
 # прямо над ним. Результат: расхождение с пином вечно истинно, то есть ровно то
 # самое «есть обновление» без конца, от которого этот блок и написан. Теперь
 # совпадение проверяется набором tests/test_pins.sh, раздел 4.
-PIN_GO="${AWG_GO_REF:-v3.1.20260828}"
+PIN_GO="${AWG_GO_REF:-v3.1.20261116}"
 PIN_TOOLS="${AWG_TOOLS_REF:-v3.1.20260812}"
 UPSTREAM_NOTE=""
 
@@ -213,7 +213,7 @@ fi
 # ── код слоя ────────────────────────────────────────────────────────────────
 if [ -f "$DEST/.rev" ]; then
     cur="$(cat "$DEST/.rev")"
-    branch="$(cat "$DEST/.branch" 2>/dev/null || echo main)"
+    branch="$(cat "$DEST/.branch" 2>/dev/null || echo beta)"
     new="$(git ls-remote "https://github.com/blindtechnique/awg3.git" "refs/heads/$branch" 2>/dev/null | cut -c1-12)"
     if [ -n "$new" ] && [ "$new" != "$cur" ]; then add_row "код awg3 ($branch)" "$cur" "$new" 1
     else add_row "код awg3 ($branch)" "$cur" "${new:-?}" 0; fi

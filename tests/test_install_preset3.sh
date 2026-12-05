@@ -28,8 +28,8 @@ has "совместимость: пусто = как 2.0" 'local P3="${AWG_PRESE
 has "слой 3.0 берёт свой пресет"     '--preset "$P3" ${T3:+--template "$T3"}' "$INS"
 has "и свой лог"                     'preset=$P3 template=${T3:-default}'     "$INS"
 has "предупреждение про router/low"  'router и low — БЕЗ header protection'   "$INS"
-has "названа граница полного 3.0"    'Полный набор 3.0 начинается с medium'   "$INS"
-has "подтверждение после выбора"     'слой 3.0 будет без header protection'   "$INS"
+has "названа граница полного 3.0"    'Полный набор функций начинается с medium'   "$INS"
+has "подтверждение после выбора"     'слой awg3 будет без header protection'   "$INS"
 
 echo
 echo "══ 3. Диалог целиком, с подставным tty ─────────────────────────────────"
