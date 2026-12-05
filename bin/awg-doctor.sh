@@ -10,6 +10,7 @@
 # обфускации, портом, NAT и MTU. Скрипт проходит цепочку сверху вниз и
 # показывает, на каком звене рвётся.
 #
+# --strict возвращает ненулевой код при ошибках или пропуске глубокой проверки.
 # --deep поднимает временный namespace со своим клиентом, проверяет handshake
 # и всё за собой убирает. Рабочую конфигурацию не меняет.
 set -uo pipefail
@@ -28,10 +29,11 @@ primary_version() {
 AWG_DIR=/etc/amnezia/amneziawg
 SERVICES="$AWG_DIR/services.env"
 DEST=/opt/awg3
-DEEP=0; JSON=0
+DEEP=0; JSON=0; STRICT=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --strict) STRICT=1; shift ;;
         --deep) DEEP=1; shift ;;
         --json) JSON=1; shift ;;
         # Справка — это шапка файла, а не диапазон строк: жёсткие номера не
@@ -978,27 +980,31 @@ fi
 # ── глубокая проверка ───────────────────────────────────────────────────────
 deep_check() {  # deep_check <awg2|awg3>
     local svc="$1" ns="awgdoc$$" tmp="doctor$$" veth="vd$$"
-    local conf hs=0 dev="$tmp"
+    local conf hs=0 dev="$tmp" endpoint remote probe daemon=""
 
     cleanup_deep() {
         ip netns exec "$ns" awg-quick down "$tmp" >/dev/null 2>&1
-        # userspace-датапас в namespace завершаем по сокету, а не по имени
-        pkill -f "amneziawg-go -f $tmp" >/dev/null 2>&1
+        # Завершаем только процесс этой проверки.
+        [ -z "$daemon" ] || kill "$daemon" 2>/dev/null
         ip netns del "$ns" >/dev/null 2>&1
         ip link del "$veth" >/dev/null 2>&1
         "$DEST/awg-client.sh" del "$tmp" "$svc" >/dev/null 2>&1
         rm -f "$AWG_DIR/$tmp.conf" "$AWG_DIR/$tmp.v3" 2>/dev/null
         iptables -w -t nat -D POSTROUTING -s 10.199.0.0/24 -j MASQUERADE 2>/dev/null
     }
-    trap cleanup_deep EXIT
-
+    if [[ -e "$AWG_DIR/$tmp.conf" || -e "$AWG_DIR/$tmp.v3" ]]; then
+        bad "$svc: имя временного интерфейса занято"
+        return
+    fi
     if ! "$DEST/awg-client.sh" add "$tmp" "$svc" >/dev/null 2>&1; then
         bad "$svc: не удалось создать тестового клиента"
-        cleanup_deep; trap - EXIT; return
+        return
     fi
-    conf="$(ls -1 "$DEST/clients/$svc"/*"$tmp"*-am.conf 2>/dev/null | head -1)"
-    if [ -z "$conf" ]; then
-        warn "$svc: конфиг тестового клиента не найден"
+    trap cleanup_deep EXIT
+    conf="$DEST/clients/$svc/$svc-$tmp-am.conf"
+    if [ ! -f "$conf" ]; then
+        if [ "$STRICT" = 1 ]; then bad "$svc: конфиг тестового клиента не найден"
+        else warn "$svc: конфиг тестового клиента не найден"; fi
         cleanup_deep; trap - EXIT; return
     fi
 
@@ -1013,10 +1019,23 @@ deep_check() {  # deep_check <awg2|awg3>
     ip netns exec "$ns" ip route add default via 10.199.0.1
     iptables -w -t nat -A POSTROUTING -s 10.199.0.0/24 -j MASQUERADE 2>/dev/null
 
-    # DNS внутри namespace не нужен и мешает поднятию туннеля
-    grep -v '^DNS' "$conf" > "$AWG_DIR/$tmp.conf"; chmod 600 "$AWG_DIR/$tmp.conf"
+    # Resolve on the host. A local resolver such as 127.0.0.53 is unreachable
+    # inside the namespace. Keep the outer UDP path outside the test tunnel.
+    endpoint="$(awk '$1=="Endpoint" {print $3; exit}' "$conf")"
+    read -r remote _ < <(getent ahostsv4 "${endpoint%:*}")
+    read -r probe _ < <(getent ahostsv4 api.ipify.org)
+    if [ -z "$remote" ] || [ -z "$probe" ] ||
+       ! ip netns exec "$ns" ip route add "$remote/32" via 10.199.0.1; then
+        bad "$svc: проверьте DNS для Endpoint и api.ipify.org, а также маршрут до сервера"
+        cleanup_deep; trap - EXIT; return
+    fi
+    (umask 077; awk -v ep="$remote:${endpoint##*:}" '
+        $1=="DNS" {next}
+        $1=="Endpoint" {$0="Endpoint = " ep}
+        {print}
+    ' "$conf" > "$AWG_DIR/$tmp.conf")
 
-    if [ "$svc" != awg2 ] && [ "${KMOD3:-0}" != 1 ]; then
+    if [ "$svc" = awg31 ] || { [ "$svc" != awg2 ] && [ "${KMOD3:-0}" != 1 ]; }; then
         # Слой 3.0 нельзя проверить через awg-quick: параметры 3.0 в конфиге
         # утилиты не понимают, а kernel-модуль их не умеет. Поднимаем клиента
         # тем же userspace-демоном и досылаем v3-параметры через UAPI.
@@ -1049,13 +1068,14 @@ for line in open(sys.argv[1], encoding="utf-8"):
     print(f"{names[k]}={v}")
 PY
         ip netns exec "$ns" env LOG_LEVEL=error amneziawg-go -f "$dev" >/dev/null 2>&1 &
+        daemon=$!
         sleep 2
         ip netns exec "$ns" awg setconf "$dev" <(awg-quick strip "$tmp" 2>/dev/null \
             | grep -vE '^(HeaderProtectionKey|ContentPaddingAddition|RekeyAfterTime|RekeyTimeout|RejectAfterTime|KeepaliveTimeout|MaxHandshakeAttempts|RandomTrailers|DisableCookies) *=') >/dev/null 2>&1
         [ -s "$AWG_DIR/$tmp.v3" ] && ip netns exec "$ns" python3 "$DEST/awg-uapi.py" set "$dev" --from-file "$AWG_DIR/$tmp.v3" >/dev/null 2>&1
         ip netns exec "$ns" ip address add "$addr" dev "$dev" 2>/dev/null
         ip netns exec "$ns" ip link set mtu "${MTU3:-1380}" up dev "$dev"
-        ip netns exec "$ns" ip route add default dev "$dev" 2>/dev/null
+        ip netns exec "$ns" ip route add "$probe/32" dev "$dev" 2>/dev/null
     else
         ip netns exec "$ns" awg-quick up "$tmp" >/dev/null 2>&1
         dev="$tmp"
@@ -1068,7 +1088,7 @@ PY
     done
     if [ "${hs:-0}" != 0 ]; then
         ok "$svc: handshake проходит"
-        if ip netns exec "$ns" curl -4 -fsS --max-time 8 https://api.ipify.org >/dev/null 2>&1; then
+        if ip netns exec "$ns" curl -4 -fsS --noproxy "*" --interface "$dev" --resolve "api.ipify.org:443:$probe" --max-time 8 https://api.ipify.org >/dev/null 2>&1; then
             ok "$svc: трафик ходит через туннель"
         else
             bad "$svc: handshake есть, но наружу трафик не идёт — смотри NAT и forwarding"
@@ -1105,4 +1125,5 @@ else
         printf '\033[1;31mПроверка завершена: проблем — %d\033[0m\n' "$PROBLEMS"
     fi
 fi
+if [ "$STRICT" = 1 ] && [ "$PROBLEMS" -ne 0 ]; then exit 1; fi
 exit 0

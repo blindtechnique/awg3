@@ -171,7 +171,7 @@ awg3 10.29.80 51821 1380 3
 EOT
 }
 
-run_doctor() { bash "$STAND_REPO/bin/awg-doctor.sh" --json 2>"$W/doc.err"; }
+run_doctor() { bash "$STAND_REPO/bin/awg-doctor.sh" --json "$@" 2>"$W/doc.err"; }
 n_of() { grep -o "\"status\":\"$1\"" "$W/out" 2>/dev/null | wc -l; }
 texts_of() { grep -o "\"status\":\"$1\",\"text\":\"[^\"]*\"" "$W/out" 2>/dev/null | sed 's/.*"text":"//;s/"$//'; }
 
@@ -179,6 +179,7 @@ texts_of() { grep -o "\"status\":\"$1\",\"text\":\"[^\"]*\"" "$W/out" 2>/dev/nul
 head_ "1. Исправный сервер: доктор молчит"
 mk_stand
 run_doctor > "$W/out"
+run_doctor --strict >/dev/null || bad "--strict отклонил исправный сервер" ""
 nf="$(n_of FAIL)"; nw="$(n_of WARN)"; no="$(n_of OK)"
 if [ "$no" -lt 15 ]; then
     bad "доктор сделал всего $no проверок" "стенд не доехал до осмотра: $(head -3 "$W/doc.err")"
@@ -220,6 +221,9 @@ esac
 head_ "4. Интерфейс поднят НЕ из нынешнего конфига"
 mk_stand
 printf 'PUB_ЧУЖОЙ\n' > "$STUB_STATE/awg3.pub"
+if run_doctor --strict >/dev/null; then
+    bad "--strict пропустил подмену ключа" ""
+fi
 run_doctor > "$W/out"
 case "$(texts_of FAIL)" in
     *awg3*"ДРУГОМУ ключу"*) ok "чужой ключ на интерфейсе найден" ;;

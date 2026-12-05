@@ -49,6 +49,7 @@
 #   --install-bot [токен chat_id]   доустановить бота после установки
 #   --bot-token X / --bot-admins X  то же без интерактива
 #   --remove-bot      удалить только бота
+#   --safe-update     резервная копия, обновление без вопросов и проверка
 #   --update          обновить код и бинарники БЕЗ смены обфускации и клиентов
 #   --reconfigure     новый профиль обфускации (клиентам нужны новые конфиги)
 #   --plan            показать, что сделает эта же команда, и выйти, ничего
@@ -228,6 +229,10 @@ if [ ! -f "$SELF_DIR/bin/awg-client.sh" ]; then
     exec env AWG_NO_BOOTSTRAP=1 bash "$BOOT_DIR/repo/install.sh" "$@"
 fi
 REPO_DIR="$SELF_DIR"
+if [[ ${1:-} == --safe-update ]]; then
+    [ "$#" = 1 ] || { echo "--safe-update запускается отдельно" >&2; exit 2; }
+    exec python3 -B "$REPO_DIR/bin/safe_update.py" "$REPO_DIR"
+fi
 # Preserve the original --ports A,B syntax for first installations.
 for ((i=1; i<=$#; i++)); do
     next=$((i+1))
@@ -868,6 +873,7 @@ deploy_files() {
     ln -sf "$DEST/awg-client.sh"      /usr/local/bin/awg-client
     ln -sf "$DEST/awg-obfuscation.sh" /usr/local/bin/awg-obfuscation
     ln -sf "$DEST/awg-backup.sh"      /usr/local/bin/awg-backup
+    install -m 755 "$REPO_DIR/update.sh" /usr/local/bin/awg3-update || return 1
     ln -sf "$DEST/awg-doctor.sh"      /usr/local/bin/awg-doctor
     ln -sf "$DEST/awg-port.sh"        /usr/local/bin/awg-port
     # README обещает команду awg-upstream-check, и бот зовёт этот скрипт полным
@@ -1512,6 +1518,7 @@ uninstall_all() {
         done
     done
 
+    rm -f /usr/local/bin/awg3-update
     rm -f /usr/local/bin/awg3 /usr/local/bin/awg-client /usr/local/bin/awg-obfuscation \
           /usr/local/bin/awg-backup /usr/local/bin/awg-doctor /usr/local/bin/awg-upstream-check \
           /usr/local/bin/awg-port
@@ -1582,6 +1589,7 @@ do_update() {
         fi
     fi
     if [ -t 0 ]; then python3 -B "$REPO_DIR/bin/parallel31.py" --endpoints; fi
+    [ "${AWG_VERIFY_UPDATE:-0}" = 1 ] && return 0
     log "Обновление завершено. Если меняли адрес, проверьте Endpoint на устройствах."
 }
 
