@@ -109,6 +109,7 @@ class Profiles(unittest.TestCase):
         self.assertEqual(wire.read_text(), "random_trailers=1\ndisable_cookies=0\n")
         self.assertIn("PublicKey = existing", (self.d / "awg3.conf").read_text())
         self.assertNotIn("RandomTrailers", (self.d / "awg3.conf").read_text())
+        shutil.copy(BIN / "awg_state.py", self.d)
         script = (BIN / "awg-client.sh").read_text().replace(
             "AWG_DIR=/etc/amnezia/amneziawg", 'AWG_DIR="$PWD"').replace("DEST=/opt/awg3", 'DEST="$PWD"')
         (self.d / "client").write_text(script)

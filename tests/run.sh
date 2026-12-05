@@ -148,6 +148,8 @@ head_ "Бот"
 run "меню обфускации: предупреждение, фон, исход" "$PY" tests/test_bot_obfuscation.py
 run "пояснение про «version 3.1» у слоя 3.0"      "$PY" tests/test_bot_v3_note.py
 
+run "Архивы и сроки" python3 tests/test_release.py
+
 printf '\n\033[1m%s\033[0m\n' "Итог"
 printf '  прошло %d, упало %d' "$pass" "$fail"
 [ "$skipped" -gt 0 ] && printf ', пропущено по фильтру %d' "$skipped"

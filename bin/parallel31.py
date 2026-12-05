@@ -3,6 +3,7 @@
 import argparse
 import signal
 import bot_upgrade
+from awg_state import protect
 import fcntl
 import ipaddress
 import json
@@ -135,10 +136,14 @@ def allocate(old, requested, layers, interactive=False):
 
 
 def deploy(stack, dest):
+    for name in ("clients", "bot.env", "install-state.env", "expiry.tsv"):
+        path = dest / name
+        if path.exists() or path.is_symlink():
+            protect(path)
     # Leave the existing AWG2 generator, timers and unit overrides in place.
     names = [
         "awg-upstream-check.sh",
-        "awg-backup.sh",
+        "awg_archive.py", "awg_state.py", "awg-backup.sh",
         "awg-doctor.sh",
         "awg-export.py",
         "awg-obfuscation.sh",
@@ -347,10 +352,14 @@ def refresh_bot_code(dest, stack):
 
 
 def refresh_client_tools(dest, stack):
+    for name in ("clients", "bot.env", "install-state.env", "expiry.tsv"):
+        path = dest / name
+        if path.exists() or path.is_symlink():
+            protect(path)
     if INSTALLED:
         return
     # Install local menu helpers so later changes also work offline.
-    names = ("awg-client.sh", "awg-export.py", "awg-backup.sh", "awg-doctor.sh", "awg-menu.sh",
+    names = ("awg-client.sh", "awg-export.py", "awg_archive.py", "awg_state.py", "awg-backup.sh", "awg-doctor.sh", "awg-menu.sh",
              "awg-uapi.py", "parallel31.py", "bot_upgrade.py", "client_endpoints.py", "client_mimic.py")
     for source in [*(ROOT / "bin" / name for name in names), ROOT / "obfuscation/awg3_obfuscate.py"]:
         target = dest / source.name

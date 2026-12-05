@@ -284,59 +284,7 @@ else
 fi
 
 # ═══════════════════════════════════════════════════════════════════════════
-head_ "7. Восстановление из .enc не оставляет ключи в /tmp"
-DR="$(sed -n '/^_restore_part()/,/^}$/p;/^do_restore()/,/^}$/p' bin/awg-backup.sh)"
-if [ -z "$DR" ]; then
-    bad "не нашли do_restore" "мерить нечего"
-elif ! command -v openssl >/dev/null 2>&1; then
-    printf '  · openssl нет — раздел пропущен\n'
-else
-    mkdir -p "$WORK/stage/amneziawg" "$WORK/stage/clients" "$WORK/stage/state"
-    echo "awg3" > "$WORK/stage/MANIFEST"
-    echo "PrivateKey = SECRET" > "$WORK/stage/amneziawg/awg2.conf"
-    # Настоящий архив всегда несёт services.env и клиентские конфиги, а
-    # восстановление теперь вслух жалуется на их отсутствие. Раздел мерит
-    # гигиену /tmp, а не полноту архива, — обставляем стенд как настоящий.
-    printf 'LAYER2=1\nIFACE2=awg2\n' > "$WORK/stage/amneziawg/services.env"
-    mkdir -p "$WORK/stage/clients/awg2"
-    printf 'PrivateKey = CL1\n' > "$WORK/stage/clients/awg2/awg2-c1-am.conf"
-    tar -czf "$WORK/bk.tar.gz" -C "$WORK/stage" .
-    PW=hunter2 openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
-        -in "$WORK/bk.tar.gz" -out "$WORK/bk.tar.gz.enc" -pass env:PW 2>/dev/null
-    rm -f /tmp/awg-restore.*          # mktemp в do_restore жёстко в /tmp
-    bash -c "set -euo pipefail
-        AWG_DIR='$WORK/etc'; DEST='$WORK/dest'; export BACKUP_PASS=hunter2
-        RESTORE_MARK='$WORK/etc/.restore-in-progress'
-        # Замок объявлен на уровне файла, а вырезается только тело функции.
-        # Здесь он не при чём: стенд мерит прерывание, а не блокировку —
-        # её проверяет tests/test_restore_integrity.sh на настоящем скрипте.
-        lock_wait() { :; }; lock_drop() { :; }
-        log() { :; }; err() { printf '%s\n' \"\$*\" >&2; }
-        systemctl() { :; }
-        $DR
-        do_restore '$WORK/bk.tar.gz.enc'" >/dev/null 2>&1
-    rc=$?
-    [ "$rc" = 0 ] && ok "успешное восстановление отдаёт 0" \
-        || bad "успешное восстановление отдаёт $rc" "обёртки прочтут это как отказ"
-    left="$(find /tmp -maxdepth 1 -name 'awg-restore.*' 2>/dev/null | wc -l)"
-    [ "$left" = 0 ] && ok "расшифрованный архив убран из /tmp" \
-        || bad "в /tmp остались приватные ключи" "файлов: $left"
-    rm -f /tmp/awg-restore.*
-    # openssl читает пароль из ОКРУЖЕНИЯ. read создаёт обычную переменную
-    # оболочки, поэтому без export введённый с клавиатуры верный пароль давал
-    # «неверный пароль или битый архив» — интерактивное восстановление
-    # зашифрованного архива не работало никогда.
-    if sed -n '/read -rsp "Пароль архива/,+12p' bin/awg-backup.sh | grep -q 'export BACKUP_PASS'; then
-        ok "введённый с клавиатуры пароль уезжает в окружение"
-    else
-        bad "пароль из read не экспортируется" "openssl его не увидит"
-    fi
-    grep -q 'PrivateKey = SECRET' "$WORK/etc/awg2.conf" 2>/dev/null \
-        && ok "и данные при этом действительно восстановлены" \
-        || bad "восстановление не разложило файлы"
-fi
-
-# ═══════════════════════════════════════════════════════════════════════════
+# Password handling and cleanup run in test_release.py.
 head_ "8. Проверка MTU стоит на вводе, а не на сохранённом значении"
 # Разница принципиальная. На ввод человека проверка обязана быть: `--mtu 60`
 # опускал потолок джанка ниже Jmin. А на значение из services.env её ставить

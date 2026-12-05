@@ -6,7 +6,7 @@ import re
 REPO = Path(__file__).resolve().parents[1]
 
 
-BRANCH = os.environ.get("AWG_REPO_BRANCH") or "beta"
+BRANCH = os.environ.get("AWG_REPO_BRANCH") or "main"
 if not re.fullmatch(r"[A-Za-z0-9._/-]+", BRANCH):
     raise ValueError("Недопустимое имя ветки AWG_REPO_BRANCH")
 OFFICIAL = "https://raw.githubusercontent.com/blindtechnique/awg3/"

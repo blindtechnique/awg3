@@ -156,14 +156,14 @@ class Independent(unittest.TestCase):
         self.install()
         self.assertEqual(after, self.snapshot())
 
-    def test_official_updates_follow_beta(self):
+    def test_official_updates_follow_channel(self):
         self.legacy()
         self.envfile.write_text(self.envfile.read_text().replace(
             "custom", "https://raw.githubusercontent.com/blindtechnique/awg3/main/install.sh"))
         self.install()
-        url = "https://raw.githubusercontent.com/blindtechnique/awg3/beta/install.sh"
+        url = p.bot_upgrade.INSTALL_URL
         self.assertEqual(p.read_state(self.envfile)["AWG_INSTALL_SH_URL"], url)
-        self.assertEqual((self.dest / ".branch").read_text().strip(), "beta")
+        self.assertEqual((self.dest / ".branch").read_text().strip(), p.bot_upgrade.BRANCH)
         self.assertEqual((self.dest / ".url").read_text().strip(), url)
         self.assertEqual(p.read_state(self.envfile)["AWG_BOT_ADMINS"], "11,22")
 
@@ -320,6 +320,7 @@ esac''',
         stub.write_text("#!/bin/sh\necho sample\n")
         stub.chmod(0o700)
         client = self.d / "client"
+        (client.parent / "awg_state.py").write_bytes((ROOT / "bin/awg_state.py").read_bytes())
         client.write_text((ROOT / "bin/awg-client.sh").read_text().replace(
             "/etc/amnezia/amneziawg", str(self.d)).replace(str(p.DEST), str(self.dest)))
         def issue(service, name, endpoint):
@@ -464,6 +465,7 @@ esac''',
         for action in ("--reapply", "--regenerate"):
             shell(ROOT / "bin/awg-obfuscation.sh", "--v31", action)
         client = self.dest / "client"
+        (client.parent / "awg_state.py").write_bytes((ROOT / "bin/awg_state.py").read_bytes())
         client.write_text((ROOT / "bin/awg-client.sh").read_text().replace(
             "/etc/amnezia/amneziawg", str(self.d)).replace(str(p.DEST), str(self.dest)))
         (self.d / "server_host").write_text("example.org\n")

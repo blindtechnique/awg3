@@ -79,7 +79,22 @@
 set -euo pipefail
 
 REPO_URL="https://github.com/blindtechnique/awg3"
-REPO_BRANCH="${AWG_REPO_BRANCH:-beta}"
+# An explicit channel wins. Keep the installed channel on subsequent updates.
+REPO_BRANCH="${AWG_REPO_BRANCH:-}"
+# Direct execution from a local checkout should follow that checkout.
+if [[ -z "$REPO_BRANCH" && -f "${BASH_SOURCE[0]:-}" ]]; then
+    checkout="$(dirname "${BASH_SOURCE[0]}")"
+    if [[ -e "$checkout/.git" ]]; then
+        REPO_BRANCH="$(git -C "$checkout" branch --show-current 2>/dev/null || true)"
+    fi
+fi
+if [[ -z "$REPO_BRANCH" && -s /opt/awg3/.branch ]]; then
+    REPO_BRANCH="$(cat /opt/awg3/.branch)"
+fi
+REPO_BRANCH="${REPO_BRANCH:-main}"
+[[ "$REPO_BRANCH" =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*$ ]] || exit 2
+export AWG_REPO_BRANCH="$REPO_BRANCH"
+echo "Канал установки: $REPO_BRANCH" >&2
 export AWG_REPO_BRANCH="$REPO_BRANCH"
 DEST=/opt/awg3
 AWG_DIR=/etc/amnezia/amneziawg

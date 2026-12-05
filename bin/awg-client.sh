@@ -13,6 +13,8 @@
 # своя подсеть, свой порт и свой профиль обфускации; параметры обфускации у
 # сервера и клиента обязаны совпадать, иначе handshake невозможен.
 set -euo pipefail
+umask 077
+STATE_TOOL="$(dirname "$(readlink -f "$0")")/awg_state.py"
 
 AWG_DIR=/etc/amnezia/amneziawg
 DEST=/opt/awg3
@@ -55,8 +57,8 @@ _lock_open() {
 }
 _lock_excuse() {  # _lock_excuse <код _lock_open> <что защищаем>
     case "$1" in
-        2) err "нет flock (пакет util-linux): $2 идёт без защиты от таймеров" ;;
-        *) err "не открыть замок $AWG_LOCK: $2 идёт без защиты от таймеров" ;;
+        2) err "нет flock (пакет util-linux): $2 невозможно без блокировки" ;;
+        *) err "не открыть замок $AWG_LOCK: $2 невозможно без блокировки" ;;
     esac
 }
 # Для ручных операций: ждём. Отдельный код 1 именно на «не дождались» — у
@@ -64,7 +66,7 @@ _lock_excuse() {  # _lock_excuse <код _lock_open> <что защищаем>
 lock_wait() {  # lock_wait <секунд> <что защищаем>
     local o=0
     _lock_open || o=$?
-    [ "$o" = 0 ] || { _lock_excuse "$o" "$2"; return 0; }
+    [ "$o" = 0 ] || { _lock_excuse "$o" "$2"; return 1; }
     flock -w "$1" 9 && return 0
     err "$2: за $1 с не удалось взять $AWG_LOCK — идёт другая операция"
     return 1
@@ -74,7 +76,7 @@ lock_wait() {  # lock_wait <секунд> <что защищаем>
 lock_try() {  # lock_try <что защищаем>
     local o=0
     _lock_open || o=$?
-    [ "$o" = 0 ] || { _lock_excuse "$o" "$1"; return 0; }
+    [ "$o" = 0 ] || { _lock_excuse "$o" "$1"; return 1; }
     flock -n 9
 }
 # Скобки и здесь обязательны, но по другой причине, чем в _lock_open:
@@ -196,18 +198,20 @@ next_ip() {
     die "свободные адреса в ${SUBNET}.0/24 закончились"
 }
 
-ttl_seconds() {
-    local t="$1" n unit
-    n="${t%[smhd]}"; unit="${t##*[0-9]}"
-    case "$unit" in
-        s) echo "$n" ;; m) echo $((n*60)) ;; h) echo $((n*3600)) ;;
-        d) echo $((n*86400)) ;; *) echo "" ;;
-    esac
+valid_name() {
+    [[ -n "$1" && "$1" != */* && "$1" != *[[:cntrl:]]* && "$1" != *'[Peer]'* ]]
 }
 
-# ── создать клиента ──────────────────────────────────────────────────────────
 add_client() {
     local name="$1" svc="${2:-}" ttl="${3:-}"
+    valid_name "$name" || die "Недопустимое имя клиента"
+    local when="" note=""
+    if [ -n "$ttl" ]; then
+        when="$(python3 "$STATE_TOOL" deadline "$ttl")"
+        systemctl is-enabled --quiet awg-expire.timer && systemctl is-active --quiet awg-expire.timer \
+            || die "Нужен активный awg-expire.timer с автозапуском"
+        note=" · до $(date -d "@$when" '+%Y-%m-%d %H:%M')"
+    fi
     resolve_service "$svc"; load_obfuscation
     local outdir="${CLIENT_DIR}/${SVC}"; mkdir -p "$outdir"
     local conf="${outdir}/${SVC}-${name}-am.conf"
@@ -233,7 +237,10 @@ add_client() {
     spub="$(server_pubkey)" || die "не удалось получить публичный ключ сервера — клиент не создан"
     [ -n "$spub" ] || die "публичный ключ сервера пуст — клиент не создан"
     umask 077
-    cat > "$conf" <<EOF
+    chmod 700 "$CLIENT_DIR" "$outdir"
+    [ -n "$cpub" ] || die "Пустой ключ клиента"
+    python3 "$STATE_TOOL" expiry "$EXPIRY_FILE" "$name" "$SVC" "$when"
+    if ! python3 "$STATE_TOOL" write "$conf" <<EOF
 [Interface]
 PrivateKey = ${cpriv}
 Address = ${cip}/32
@@ -248,13 +255,11 @@ Endpoint = ${host}:${PORT}
 AllowedIPs = 0.0.0.0/0, ::/0
 PersistentKeepalive = 15
 EOF
-    chmod 600 "$conf"
-
-    # peer на сервере: в рантайме и в конфиге (чтобы пережил перезапуск)
-    awg set "$IFACE" peer "$cpub" preshared-key <(printf '%s' "$cpsk") \
-        allowed-ips "${cip}/32" 2>/dev/null || \
-        log "интерфейс не поднят — peer записан только в конфиг"
-    cat >> "$SERVER_CONF" <<EOF
+    then
+        python3 "$STATE_TOOL" expiry "$EXPIRY_FILE" "$name" "$SVC" ""
+        die "Не удалось записать конфиг"
+    fi
+    if ! python3 "$STATE_TOOL" append "$SERVER_CONF" <<EOF
 
 [Peer]
 # ${name}
@@ -262,6 +267,14 @@ PublicKey = ${cpub}
 PresharedKey = ${cpsk}
 AllowedIPs = ${cip}/32
 EOF
+    then
+        rm -f "$conf"
+        python3 "$STATE_TOOL" expiry "$EXPIRY_FILE" "$name" "$SVC" ""
+        die "Не удалось записать peer"
+    fi
+    awg set "$IFACE" peer "$cpub" preshared-key <(printf '%s' "$cpsk") \
+        allowed-ips "${cip}/32" 2>/dev/null || \
+        log "интерфейс не поднят — peer записан только в конфиг"
 
     # QR (сырой conf) + ссылка vpn:// + QR ссылки
     # stderr НЕ глушим: экспортёр объясняет там, почему не собрался QR —
@@ -269,19 +282,6 @@ EOF
     # обе причины выглядели одинаково молча.
     "$PY" "$EXPORT" "$conf" --name "${SVC}-${name}" --outdir "$outdir" --all >/dev/null || \
         log "экспортёр отработал с замечаниями (см. выше) — .conf на месте"
-
-    local note=""
-    if [ -n "$ttl" ]; then
-        local secs; secs="$(ttl_seconds "$ttl")"
-        if [ -n "$secs" ]; then
-            local when=$(( $(date +%s) + secs ))
-            mkdir -p "$(dirname "$EXPIRY_FILE")"
-            printf '%s\t%s\t%s\n' "$name" "$SVC" "$when" >> "$EXPIRY_FILE"
-            note=" · до $(date -d "@$when" '+%Y-%m-%d %H:%M')"
-        else
-            log "TTL '$ttl' не распознан (примеры: 30m, 2h, 7d) — клиент бессрочный"
-        fi
-    fi
 
     log "клиент '$name' ($SVC)${note} создан:"
     log "  conf  : $conf"
@@ -319,32 +319,27 @@ del_client() {
     cpub="$(printf '%s' "$cpriv" | awg pubkey)" \
         || die "не удалось вывести публичный ключ клиента из '$conf'"
     [ -n "$cpub" ] || die "пустой публичный ключ клиента ('$conf') — серверный конфиг не трогаю"
-    awg set "$IFACE" peer "$cpub" remove 2>/dev/null || true
-    python3 - "$SERVER_CONF" "$cpub" <<'PY'
-import sys
-path, pub = sys.argv[1], sys.argv[2]
-# Пустой ключ сюда попасть уже не может, но цена ошибки — стёртый серверный
-# конфиг, поэтому проверяем ещё раз: пустая подстрока входит в любой блок.
-if not pub:
-    sys.exit("пустой PublicKey — фильтр совпал бы со всем файлом")
-blocks, cur = [], []
-for line in open(path, encoding="utf-8").read().splitlines():
-    if line.strip().startswith("[Peer]"):
-        blocks.append(cur); cur = [line]
-    else:
-        cur.append(line)
-blocks.append(cur)
-keep = [b for b in blocks if pub not in "\n".join(b)]
-open(path, "w", encoding="utf-8").write(
-    "\n".join("\n".join(b) for b in keep).rstrip() + "\n")
-PY
-    rm -f "$conf" "${outdir}/${SVC}-${name}"*.png "${outdir}/${SVC}-${name}.vpn"
-    if [ -f "$EXPIRY_FILE" ]; then
-        grep -v -P "^${name}\t${SVC}\t" "$EXPIRY_FILE" > "${EXPIRY_FILE}.tmp" 2>/dev/null || true
-        mv -f "${EXPIRY_FILE}.tmp" "$EXPIRY_FILE" 2>/dev/null || true
+    valid_name "$name" || return 1
+    python3 "$STATE_TOOL" remove "$SERVER_CONF" "$cpub" || return 1
+    if awg set "$IFACE" peer "$cpub" remove 2>/dev/null; then
+        local peers
+        peers="$(awg show "$IFACE" peers)" || return 1
+        if grep -Fxq -- "$cpub" <<< "$peers"; then
+            err "Ключ всё ещё активен на $IFACE, срок сохранён"
+            return 1
+        fi
+    else
+        local links
+        links="$(ip -o link show)" || return 1
+        if awk -F': ' -v dev="$IFACE" '$2 == dev || index($2,dev "@")==1 {found=1} END {exit !found}' <<< "$links"; then
+            err "Не удалось отозвать доступ на $IFACE, срок сохранён"
+            return 1
+        fi
     fi
-    log "клиент '$name' ($SVC) удалён"
-    return 0
+    local base="${outdir}/${SVC}-$name"
+    python3 "$STATE_TOOL" expiry "$EXPIRY_FILE" "$name" "$SVC" "" || return 1
+    rm -f "$base.png" "$base-vpn.png" "$base.vpn" "$conf" || return 1
+    log "Клиент удалён"
 }
 
 list_clients() {
@@ -458,23 +453,20 @@ PY
 
 # ── временные клиенты ────────────────────────────────────────────────────────
 expire_check() {
-    [ -f "$EXPIRY_FILE" ] || exit 0
-    local now tmp name svc when
-    now="$(date +%s)"; tmp="$(mktemp)"
-    while IFS=$'\t' read -r name svc when; do
+    [ -f "$EXPIRY_FILE" ] || return 0
+    local now name svc when rc=0
+    now="$(date +%s)"
+    # del_client атомарно заменяет таблицу только после отзыва.
+    while IFS=$'\t' read -r name svc when || [ -n "$name" ]; do
         [ -n "$name" ] || continue
-        if [ "$now" -ge "$when" ] 2>/dev/null; then
-            log "срок клиента '$name' ($svc) истёк — удаляю"
-            # Подоболочка обязательна: die внутри del_client — это exit, и он
-            # оборвал бы ВЕСЬ прогон до mv ниже, оставив список просроченных
-            # нетронутым, а остальных — неудалёнными.
-            ( del_client "$name" "$svc" >/dev/null ) \
-                || log "клиента '$name' удалить не удалось — см. ошибку выше"
-        else
-            printf '%s\t%s\t%s\n' "$name" "$svc" "$when" >> "$tmp"
+        if ! [[ "$when" =~ ^[0-9]{1,12}$ ]]; then
+            err "Повреждён срок клиента $name"
+            rc=1
+        elif [ "$now" -ge "$when" ]; then
+            ( del_client "$name" "$svc" ) </dev/null || rc=1
         fi
     done < "$EXPIRY_FILE"
-    mv "$tmp" "$EXPIRY_FILE"
+    return "$rc"
 }
 
 # Замок берётся на уровне диспетчера, а не внутри функций: expire_check зовёт
@@ -499,13 +491,14 @@ case "${1:-}" in
         shift 2
         while [ $# -gt 0 ]; do
             case "$1" in
-                --ttl) ttl="$2"; shift 2 ;;
+                --ttl) [ -n "${2:-}" ] && [ -z "$ttl" ] || die "Укажите один срок --ttl"; ttl="$2"; shift 2 ;;
                 awg2|awg3|awg31|2|3|31|3.1) svc="$1"; shift ;;
                 # молчаливое игнорирование незнакомого слова прячет опечатки:
                 # запрос на несуществующий слой должен быть ошибкой, а не сюрпризом
                 *) die "неизвестный аргумент '$1' (сервисы: awg2|awg3|awg31, срок: --ttl 2h)" ;;
             esac
         done
+        [ ! -e "$AWG_DIR/.restore-in-progress" ] || die "Сначала завершите восстановление"
         add_client "$name" "$svc" "$ttl" ;;
     del)
         [ $# -ge 2 ] || die "укажи имя: del <имя> [awg2|awg3|awg31]"
