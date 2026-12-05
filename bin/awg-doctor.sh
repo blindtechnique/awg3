@@ -978,132 +978,30 @@ if [ -x "$DEST/awg-selftest.py" ] && [ "$total" -gt 0 ]; then
 fi
 
 # ── глубокая проверка ───────────────────────────────────────────────────────
-deep_check() {  # deep_check <awg2|awg3>
-    local svc="$1" ns="awgdoc$$" tmp="doctor$$" veth="vd$$"
-    local conf hs=0 dev="$tmp" endpoint remote probe daemon=""
-
-    cleanup_deep() {
-        ip netns exec "$ns" awg-quick down "$tmp" >/dev/null 2>&1
-        # Завершаем только процесс этой проверки.
-        [ -z "$daemon" ] || kill "$daemon" 2>/dev/null
-        ip netns del "$ns" >/dev/null 2>&1
-        ip link del "$veth" >/dev/null 2>&1
-        "$DEST/awg-client.sh" del "$tmp" "$svc" >/dev/null 2>&1
-        rm -f "$AWG_DIR/$tmp.conf" "$AWG_DIR/$tmp.v3" 2>/dev/null
-        iptables -w -t nat -D POSTROUTING -s 10.199.0.0/24 -j MASQUERADE 2>/dev/null
-    }
-    if [[ -e "$AWG_DIR/$tmp.conf" || -e "$AWG_DIR/$tmp.v3" ]]; then
-        bad "$svc: имя временного интерфейса занято"
-        return
-    fi
-    if ! "$DEST/awg-client.sh" add "$tmp" "$svc" >/dev/null 2>&1; then
-        bad "$svc: не удалось создать тестового клиента"
-        return
-    fi
-    trap cleanup_deep EXIT
-    conf="$DEST/clients/$svc/$svc-$tmp-am.conf"
-    if [ ! -f "$conf" ]; then
-        if [ "$STRICT" = 1 ]; then bad "$svc: конфиг тестового клиента не найден"
-        else warn "$svc: конфиг тестового клиента не найден"; fi
-        cleanup_deep; trap - EXIT; return
-    fi
-
-    # сеть namespace: veth + NAT, чтобы клиент видел внешний порт сервера
-    ip netns add "$ns" 2>/dev/null
-    ip link add "$veth" type veth peer name vdp 2>/dev/null
-    ip link set vdp netns "$ns" 2>/dev/null
-    ip addr add 10.199.0.1/24 dev "$veth" 2>/dev/null; ip link set "$veth" up
-    ip netns exec "$ns" ip link set lo up
-    ip netns exec "$ns" ip addr add 10.199.0.2/24 dev vdp
-    ip netns exec "$ns" ip link set vdp up
-    ip netns exec "$ns" ip route add default via 10.199.0.1
-    iptables -w -t nat -A POSTROUTING -s 10.199.0.0/24 -j MASQUERADE 2>/dev/null
-
-    # Resolve on the host. A local resolver such as 127.0.0.53 is unreachable
-    # inside the namespace. Keep the outer UDP path outside the test tunnel.
-    endpoint="$(awk '$1=="Endpoint" {print $3; exit}' "$conf")"
-    read -r remote _ < <(getent ahostsv4 "${endpoint%:*}")
-    read -r probe _ < <(getent ahostsv4 api.ipify.org)
-    if [ -z "$remote" ] || [ -z "$probe" ] ||
-       ! ip netns exec "$ns" ip route add "$remote/32" via 10.199.0.1; then
-        bad "$svc: проверьте DNS для Endpoint и api.ipify.org, а также маршрут до сервера"
-        cleanup_deep; trap - EXIT; return
-    fi
-    (umask 077; awk -v ep="$remote:${endpoint##*:}" '
-        $1=="DNS" {next}
-        $1=="Endpoint" {$0="Endpoint = " ep}
-        {print}
-    ' "$conf" > "$AWG_DIR/$tmp.conf")
-
-    if [ "$svc" = awg31 ] || { [ "$svc" != awg2 ] && [ "${KMOD3:-0}" != 1 ]; }; then
-        # Слой 3.0 нельзя проверить через awg-quick: параметры 3.0 в конфиге
-        # утилиты не понимают, а kernel-модуль их не умеет. Поднимаем клиента
-        # тем же userspace-демоном и досылаем v3-параметры через UAPI.
-        local addr; addr="$(awk -F'[[:space:]]*=[[:space:]]*' '/^Address/{print $2; exit}' "$AWG_DIR/$tmp.conf")"
-        # Здесь оказывается ключ header protection слоя 3.0 в открытом виде —
-        # общий для сервера и всех его клиентов. В общем /tmp он ложился под
-        # предсказуемым именем и с правами 0644 на всё время проверки. Кладём
-        # рядом с временным конфигом, который строкой выше закрыт явным
-        # chmod 600: каталог не общий, значит нет и подмены по симлинку.
-        : > "$AWG_DIR/$tmp.v3"; chmod 600 "$AWG_DIR/$tmp.v3"
-        python3 - "$AWG_DIR/$tmp.conf" > "$AWG_DIR/$tmp.v3" <<'PY'
-import base64, sys
-names = {"HeaderProtectionKey": "header_protection_key",
-         "ContentPaddingAddition": "content_padding_addition",
-         "RekeyAfterTime": "rekey_after_time", "RekeyTimeout": "rekey_timeout",
-         "RejectAfterTime": "reject_after_time", "KeepaliveTimeout": "keepalive_timeout",
-         "MaxHandshakeAttempts": "max_handshake_attempts",
-         "RandomTrailers": "random_trailers", "DisableCookies": "disable_cookies"}
-for line in open(sys.argv[1], encoding="utf-8"):
-    if "=" not in line:
-        continue
-    k, v = (x.strip() for x in line.split("=", 1))
-    if k not in names:
-        continue
-    # ключ header protection в конфиге лежит в base64, а UAPI ждёт hex
-    if k == "HeaderProtectionKey":
-        v = base64.b64decode(v).hex()
-    if k in ("RandomTrailers", "DisableCookies"):
-        v = {"on": "1", "off": "0"}[v]
-    print(f"{names[k]}={v}")
-PY
-        ip netns exec "$ns" env LOG_LEVEL=error amneziawg-go -f "$dev" >/dev/null 2>&1 &
-        daemon=$!
-        sleep 2
-        ip netns exec "$ns" awg setconf "$dev" <(awg-quick strip "$tmp" 2>/dev/null \
-            | grep -vE '^(HeaderProtectionKey|ContentPaddingAddition|RekeyAfterTime|RekeyTimeout|RejectAfterTime|KeepaliveTimeout|MaxHandshakeAttempts|RandomTrailers|DisableCookies) *=') >/dev/null 2>&1
-        [ -s "$AWG_DIR/$tmp.v3" ] && ip netns exec "$ns" python3 "$DEST/awg-uapi.py" set "$dev" --from-file "$AWG_DIR/$tmp.v3" >/dev/null 2>&1
-        ip netns exec "$ns" ip address add "$addr" dev "$dev" 2>/dev/null
-        ip netns exec "$ns" ip link set mtu "${MTU3:-1380}" up dev "$dev"
-        ip netns exec "$ns" ip route add "$probe/32" dev "$dev" 2>/dev/null
-    else
-        ip netns exec "$ns" awg-quick up "$tmp" >/dev/null 2>&1
-        dev="$tmp"
-    fi
-
-    for _ in $(seq 1 15); do
-        hs="$(ip netns exec "$ns" awg show "$dev" latest-handshakes 2>/dev/null | awk '{print $2}')"
-        [ "${hs:-0}" != 0 ] && break
-        sleep 1
-    done
-    if [ "${hs:-0}" != 0 ]; then
-        ok "$svc: handshake проходит"
-        if ip netns exec "$ns" curl -4 -fsS --noproxy "*" --interface "$dev" --resolve "api.ipify.org:443:$probe" --max-time 8 https://api.ipify.org >/dev/null 2>&1; then
-            ok "$svc: трафик ходит через туннель"
-        else
-            bad "$svc: handshake есть, но наружу трафик не идёт — смотри NAT и forwarding"
-        fi
-    else
-        bad "$svc: handshake не проходит"
-    fi
-    cleanup_deep; trap - EXIT
-}
-
 if [ "$DEEP" = 1 ]; then
-    head_ "Связность (реальный клиент)"
-    [ "$LAYER2" = 1 ] && deep_check awg2
-    [ "$LAYER3" = 1 ] && deep_check awg3
-    if [ "${LAYER31:-0}" = 1 ]; then MTU3="$MTU31" deep_check awg31; fi
+    head_ "Проверка связности (локальный клиент на VPS)"
+    deep_impl="$(dirname "$(readlink -f "$0")")/awg-doctor-deep.py"
+    [ -f "$deep_impl" ] || deep_impl="$DEST/awg-doctor-deep.py"
+    probe_tunnel() {
+        local DOC_SVC="$1" DOC_IFACE="$2" DOC_GATEWAY="$3"
+        if deep_result="$(python3 "$deep_impl" "$DOC_SVC" "$DOC_IFACE" "$DOC_GATEWAY" "$AWG_DIR" "$DEST" 2>/dev/null)" \
+                && [ -n "$deep_result" ]; then
+            while IFS='|' read -r status message; do
+                case "$status" in
+                    OK) ok "$message" ;;
+                    NOTICE) warn "$message" ;;
+                    WARN) if [ "$STRICT" = 1 ]; then bad "$message"; else warn "$message"; fi ;;
+                    FAIL) bad "$message" ;;
+                    *) bad "неверный ответ локального deep-теста" ;;
+                esac
+            done <<< "$deep_result"
+        else
+            bad "не удалось запустить локальный deep-тест" "проверь поставку awg-doctor-deep.py и Python"
+        fi
+    }
+    [ "$LAYER2" = 1 ] && probe_tunnel awg2 "${IFACE2:-awg2}" "${SUBNET2:-10.29.79}.1"
+    [ "$LAYER3" = 1 ] && KMOD3="${KMOD3:-0}" probe_tunnel awg3 "${IFACE3:-awg3}" "${SUBNET3:-10.29.80}.1"
+    [ "${LAYER31:-0}" = 1 ] && probe_tunnel awg31 "$IFACE31" "$SUBNET31.1"
 fi
 
 # ── вывод ───────────────────────────────────────────────────────────────────

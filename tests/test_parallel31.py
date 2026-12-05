@@ -29,6 +29,9 @@ class Independent(unittest.TestCase):
         self.bindir = self.d / "bin"
         self.units.mkdir()
         self.bindir.mkdir()
+        local_bin = patch.object(p, "BIN", self.bindir)
+        local_bin.start()
+        self.addCleanup(local_bin.stop)
         self.restarts = 0
         self.fail_bot = False
         engine = self.d / "amneziawg-go"
@@ -188,6 +191,7 @@ class Independent(unittest.TestCase):
         repo = self.d / "repo"
         for folder in ("bin", "bot", "obfuscation", "systemd"):
             shutil.copytree(ROOT / folder, repo / folder, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copyfile(ROOT / "update.sh", repo / "update.sh")
         installer = repo / "install.sh"
         installer.write_text((ROOT / "install.sh").read_text()
                              .replace("/etc/amnezia/amneziawg", str(self.d))
@@ -247,6 +251,9 @@ esac''',
             os.close(master)
             os.close(slave)
         self.assertEqual(proc.returncode, 0, output)
+        updater = self.bindir / "awg3-update"
+        self.assertEqual(updater.read_bytes(), (repo / "update.sh").read_bytes())
+        self.assertTrue(os.access(updater, os.X_OK))
         self.assertNotIn("123:fake", output)
         self.assertIn("Оставить всех", output)
         self.assertIn("Добавить ещё", output)

@@ -135,7 +135,18 @@ def allocate(old, requested, layers, interactive=False):
     return result
 
 
-def deploy(stack, dest):
+def deploy_updater(stack, dest, bindir):
+    source = ROOT / "update.sh"
+    command = bindir / "awg3-update"
+    replace(stack, command, source.read_bytes(), 0o755)
+    if not os.access(command, os.X_OK):
+        raise ValueError(f"Не запускается {command}")
+    branch = bot_upgrade.BRANCH
+    replace(stack, dest / ".branch", (branch + "\n").encode(), 0o644)
+
+
+def deploy(stack, dest, bindir):
+    deploy_updater(stack, dest, bindir)
     for name in ("clients", "bot.env", "install-state.env", "expiry.tsv"):
         path = dest / name
         if path.exists() or path.is_symlink():
@@ -144,7 +155,7 @@ def deploy(stack, dest):
     names = [
         "awg-upstream-check.sh",
         "awg_archive.py", "awg_state.py", "awg-backup.sh",
-        "awg-doctor.sh",
+        "awg-doctor.sh", "awg-doctor-deep.py",
         "awg-export.py",
         "awg-obfuscation.sh",
         "awg-selftest.py",
@@ -161,7 +172,6 @@ def deploy(stack, dest):
     replace(stack, dest / "awg3_obfuscate.py",
             (ROOT / "obfuscation/awg3_obfuscate.py").read_bytes(), 0o755)
     replace(stack, dest / "install.sh", (ROOT / "install.sh").read_bytes(), 0o755)
-    replace(stack, dest / ".branch", (bot_upgrade.BRANCH + "\n").encode(), 0o644)
     replace(stack, dest / ".url", (bot_upgrade.INSTALL_URL + "\n").encode(), 0o644)
     if (ROOT / ".git").exists():
         rev = run("git", "-C", ROOT, "rev-parse", "--short=12", "HEAD", check=False)
@@ -344,6 +354,7 @@ def refresh_bot_code(dest, stack):
     # bot.env, administrator IDs or systemd settings.
     if INSTALLED:
         return
+    deploy_updater(stack, dest, BIN)
     script = dest / "bot/awg_bot.py"
     if (UNITS / "awg-bot.service").is_file() and script.is_file():
         code = (ROOT / "bot/awg_bot.py").read_bytes()
@@ -359,7 +370,7 @@ def refresh_client_tools(dest, stack):
     if INSTALLED:
         return
     # Install local menu helpers so later changes also work offline.
-    names = ("awg-client.sh", "awg-export.py", "awg_archive.py", "awg_state.py", "awg-backup.sh", "awg-doctor.sh", "awg-menu.sh",
+    names = ("awg-client.sh", "awg-export.py", "awg_archive.py", "awg_state.py", "awg-backup.sh", "awg-doctor.sh", "awg-doctor-deep.py", "awg-menu.sh",
              "awg-uapi.py", "parallel31.py", "bot_upgrade.py", "client_endpoints.py", "client_mimic.py")
     for source in [*(ROOT / "bin" / name for name in names), ROOT / "obfuscation/awg3_obfuscate.py"]:
         target = dest / source.name
@@ -481,7 +492,7 @@ def install(args, etc=ETC, dest=DEST, units=UNITS, bindir=BIN):
         if not args.plan:
             edits = bot_upgrade.prepare(dest, units, interactive)
             with ExitStack() as stack:
-                deploy(stack, dest)
+                deploy(stack, dest, bindir)
                 if fields:
                     replace(stack, services, merge_state(services.read_text(), fields).encode())
                 client_endpoints.apply(rewrites, dest, stack, replace)
@@ -534,7 +545,7 @@ def install(args, etc=ETC, dest=DEST, units=UNITS, bindir=BIN):
     meta = f"META_PRESET={preset}\nMETA_TEMPLATE={template}\nMETA_FP={fp}\nMETA_HOST={host}\nMETA_MTU={mtu}\n"
     with ExitStack() as rollback:
         prepare_runtime(rollback, units, bindir)
-        deploy(rollback, dest)
+        deploy(rollback, dest, bindir)
         replace(rollback, paths[0], (gen.to_env(profile) + "\n").encode())
         replace(rollback, paths[1], meta.encode())
         for svc, iface, prefix, port, net in targets:
@@ -627,9 +638,13 @@ def main():
             lock_path = Path(os.environ.get("AWG_LOCK", LOCK)) if args.refresh_bot else LOCK
             with lock_path.open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if (Path("/var/lib/awg3-update/pending.json").exists()
+                        and os.environ.get("AWG_RECOVERY_OWNER") != "awg3"):
+                    raise ValueError("Сначала завершите откат обновления AWG")
                 if args.refresh_bot:
                     edits = bot_upgrade.prepare(DEST, UNITS, sys.stdin.isatty() and not args.defaults)
                     with ExitStack() as stack:
+                        deploy_updater(stack, DEST, BIN)
                         bot_upgrade.apply(edits, stack, replace, run)
                         stack.pop_all()
                 else:
