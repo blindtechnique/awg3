@@ -24,6 +24,7 @@ if not INSTALLED:
 import awg3_obfuscate as gen
 import client_endpoints
 import client_mimic
+import client_testa
 
 DEST = Path("/opt/awg3")
 ETC = Path("/etc/amnezia/amneziawg")
@@ -145,7 +146,14 @@ def deploy_updater(stack, dest, bindir):
     replace(stack, dest / ".branch", (branch + "\n").encode(), 0o644)
 
 
+def ensure_client_dependencies(dest):
+    # Never change host packages when deploying into a staging directory.
+    if dest == Path("/opt/awg3"):
+        client_testa.ensure_crypto()
+
+
 def deploy(stack, dest, bindir):
+    ensure_client_dependencies(dest)
     deploy_updater(stack, dest, bindir)
     for name in ("clients", "bot.env", "install-state.env", "expiry.tsv"):
         path = dest / name
@@ -165,7 +173,7 @@ def deploy(stack, dest, bindir):
         "awg-uapi.py",
         "awg-menu.sh",
         "awg-port.sh",
-        "parallel31.py", "bot_upgrade.py", "client_endpoints.py", "client_mimic.py",
+        "parallel31.py", "bot_upgrade.py", "client_endpoints.py", "client_mimic.py", "client_testa.py",
     ]
     for name in names:
         replace(stack, dest / name, (ROOT / "bin" / name).read_bytes(), 0o755)
@@ -363,6 +371,7 @@ def refresh_bot_code(dest, stack):
 
 
 def refresh_client_tools(dest, stack):
+    ensure_client_dependencies(dest)
     for name in ("clients", "bot.env", "install-state.env", "expiry.tsv"):
         path = dest / name
         if path.exists() or path.is_symlink():
@@ -371,7 +380,7 @@ def refresh_client_tools(dest, stack):
         return
     # Install local menu helpers so later changes also work offline.
     names = ("awg-client.sh", "awg-export.py", "awg_archive.py", "awg_state.py", "awg-backup.sh", "awg-doctor.sh", "awg-doctor-deep.py", "awg-menu.sh",
-             "awg-uapi.py", "parallel31.py", "bot_upgrade.py", "client_endpoints.py", "client_mimic.py")
+             "awg-uapi.py", "parallel31.py", "bot_upgrade.py", "client_endpoints.py", "client_mimic.py", "client_testa.py")
     for source in [*(ROOT / "bin" / name for name in names), ROOT / "obfuscation/awg3_obfuscate.py"]:
         target = dest / source.name
         if not target.exists() or target.read_bytes() != source.read_bytes():
@@ -409,6 +418,10 @@ def configure_mimic(args, etc=ETC, dest=DEST):
         print("Домен маскировки — " + host)
         values = client_mimic.packets(profile, meta, host, int(old.get("MTU" + slot) or 1380))
     files = client_endpoints.client_files(dest, "awg" + slot)
+    regular = [path for path in files if not client_testa.saved_preset(path.read_text().splitlines())]
+    if len(regular) != len(files):
+        print(f"Клиенты TestA, TestB и TestC сохранят свой I1 ({len(files) - len(regular)}).")
+    files = regular
     update = files and bot_upgrade.yes(f"Обновить также сохранённые файлы 3.1 ({len(files)}), ссылки и QR?")
     print("Прежние клиенты смогут подключаться. Для новой маскировки импортируйте обновлённый файл.")
     if not bot_upgrade.yes("Применить выбор для AWG 3.1?"):

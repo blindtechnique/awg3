@@ -330,8 +330,10 @@ esac''',
         (client.parent / "awg_state.py").write_bytes((ROOT / "bin/awg_state.py").read_bytes())
         client.write_text((ROOT / "bin/awg-client.sh").read_text().replace(
             "/etc/amnezia/amneziawg", str(self.d)).replace(str(p.DEST), str(self.dest)))
-        def issue(service, name, endpoint):
-            result = subprocess.run(["bash", client, "add", name, service], cwd=self.d, text=True,
+        (client.parent / "client_testa.py").write_bytes((ROOT / "bin/client_testa.py").read_bytes())
+        def issue(service, name, endpoint, preset=None):
+            args = ["--client-preset", preset] if preset else []
+            result = subprocess.run(["bash", client, "add", name, service, *args], cwd=self.d, text=True,
                                     env=dict(os.environ, AWG_LOCK=str(self.d / "lock")),
                                     capture_output=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -343,10 +345,19 @@ esac''',
             base = conf.name[:-len("-am.conf")]
             uri = conf.with_name(base + ".vpn").read_text().strip()
             data = runpy.run_path(str(ROOT / "bin/awg-export.py"))["decode_vpn_uri"](uri)
-            self.assertEqual(json.loads(data["containers"][0]["awg"]["last_config"])["config"], conf.read_text())
+            last = json.loads(data["containers"][0]["awg"]["last_config"])
+            self.assertEqual(last["config"], conf.read_text())
+            if "# awg-client-preset = " in conf.read_text():
+                self.assertEqual(last["mtu"], "1280")
+                self.assertEqual(last["Jc"], "0")
+                self.assertIn("I1 = " + last["I1"], conf.read_text().splitlines())
             if importlib.util.find_spec("segno"):
-                for ext in (".png", "-vpn.png"):
-                    self.assertTrue(conf.with_name(base + ext).read_bytes().startswith(b"\x89PNG"))
+                for ext, payload in ((".png", conf.read_text()), ("-vpn.png", uri)):
+                    image = conf.with_name(base + ext)
+                    if len(payload.encode()) > 2953:  # QR version 40-L byte capacity
+                        self.assertFalse(image.exists())
+                    else:
+                        self.assertTrue(image.read_bytes().startswith(b"\x89PNG"))
 
         def configure(fn, *answers):
             with patch.object(sys.stdin, "isatty", return_value=True), patch("builtins.input", side_effect=answers):
@@ -363,6 +374,21 @@ esac''',
         check_export(three)
         issue("awg2", "next", "example.org:32123")
         issue("awg3", "next", "new.example.org:42131")
+        marked = {}
+        first = set()
+        for svc, endpoint in (("awg2", "example.org:32123"), ("awg3", "new.example.org:42131")):
+            for preset in ("testa", "testb", "testc"):
+                path = issue(svc, preset, endpoint, preset)
+                text = path.read_text()
+                self.assertIn("# awg-client-preset = " + preset, text)
+                self.assertIn("MTU = 1280\n", text)
+                self.assertIn("Jc = 0\n", text)
+                self.assertNotIn("\nI2 =", text)
+                if preset == "testa":
+                    first.add(next(line for line in text.splitlines() if line.startswith("I1 = ")))
+                check_export(path)
+                marked[path] = path.read_bytes()
+        self.assertEqual(len(first), 2)
         original = self.snapshot()
         configure(p.configure_mimic, "mask.example.org", "y", "")
         self.assertEqual(self.snapshot(), original)
@@ -377,6 +403,12 @@ esac''',
         check_export(three)
         configure(p.configure_mimic, "profile", "y", "y")
         self.assertNotIn(encoded, three.read_text())
+
+        subprocess.run(["bash", client, "regen-all"], check=True, cwd=self.d,
+                       env=dict(os.environ, AWG_LOCK=str(self.d / "lock")), capture_output=True)
+        for path, data in marked.items():
+            self.assertEqual(path.read_bytes(), data)
+            check_export(path)
 
         live = {"oldwg": "32123", "awg3": "42131"}
         fail = False
@@ -402,6 +434,9 @@ esac''',
             # Occupied and duplicate ports must prompt again.
             configure(p.configure_ports, "32124", "45131", "45131", "45132", "да")
         self.assertEqual(live, {"oldwg": "45131", "awg3": "45132"})
+        for path, data in marked.items():
+            self.assertEqual(path.read_bytes(), data.replace(b":32123", b":45131").replace(b":42131", b":45132"))
+            check_export(path)
         for key, iface, path, old, new in (("2", "oldwg", two, b"32123", b"45131"),
                                            ("3", "awg3", three, b"42131", b"45132")):
             self.assertEqual(p.read_state(self.services)["PORT"+key], new.decode())
@@ -476,9 +511,10 @@ esac''',
         client.write_text((ROOT / "bin/awg-client.sh").read_text().replace(
             "/etc/amnezia/amneziawg", str(self.d)).replace(str(p.DEST), str(self.dest)))
         (self.d / "server_host").write_text("example.org\n")
+        (client.parent / "client_testa.py").write_bytes((ROOT / "bin/client_testa.py").read_bytes())
         for svc, iface, _, _ in p.TARGETS:
             self.assertIn("random_trailers=1", (self.d / (iface + ".v3")).read_text())
-            shell(client, "add", "new", svc)
+            shell(client, "add", "new", svc, "--client-preset", "testa")
         shell(ROOT / "bin/awg-obfuscation.sh", "--v31", "--regenerate", "--preset", "high", "--apply")
         shell(client, "regen-all", "awg31")
         clients = [path for path in self.d.rglob("*-am.conf") if path not in old]

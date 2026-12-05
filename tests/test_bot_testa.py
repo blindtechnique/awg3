@@ -1,0 +1,139 @@
+"""Exercise the actual bot callbacks, name submission and long-link delivery."""
+import asyncio
+import hashlib
+import os
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import aiogram_stub
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "bot"), str(ROOT / "bin")]
+aiogram_stub.install()
+os.environ.update(AWG_BOT_TOKEN="123456:AAstub", AWG_BOT_ADMINS="42",
+                  AWG_SERVICES_ENV="/nonexistent/testa/services.env")
+import awg_bot as bot
+import client_testa
+import testa_original
+
+
+class ClientPresets(unittest.TestCase):
+    def test_original_packet(self):
+        self.assertEqual(len(testa_original.INITIAL), 1200)
+        self.assertEqual(hashlib.sha256(testa_original.INITIAL).hexdigest(),
+                         "06a05662b20250c3deb761ae258fb6ae84948166c6a749c09e3882248aee1222")
+
+    def test_legacy_packet_survives_without_generator(self):
+        original = "I1 = <b 0x" + testa_original.INITIAL.hex() + ">"
+        with patch.object(client_testa, "new_initial", side_effect=AssertionError):
+            block = client_testa.render("Jc = 4", "testa", saved=[original])
+            self.assertIn(original, block.splitlines())
+            with self.assertRaises(ValueError):
+                client_testa.render("", "testa", saved=[])
+
+    def test_choices(self):
+        for svc in bot.SVC_TAG:
+            for ttl in ("", "6h"):
+                for preset in ("default", "testa", "testb", "testc"):
+                    with self.subTest(svc=svc, ttl=ttl, preset=preset):
+                        asyncio.run(self.choose(svc, ttl, preset))
+
+    async def choose(self, svc, ttl, preset):
+        msg = SimpleNamespace(chat=SimpleNamespace(id=42), message_id=1, text="phone",
+                              answer=AsyncMock(), delete=AsyncMock())
+        cb = SimpleNamespace(message=msg, answer=AsyncMock(),
+                             data=f"tempad:{svc}:{ttl}" if ttl else f"awgsvc:{svc}")
+        state = AsyncMock()
+        with patch.object(bot, "primary_version", return_value="3.1"), \
+                patch.object(bot, "show", new_callable=AsyncMock) as show, \
+                patch.object(bot, "run", return_value=(0, "", "")) as run, \
+                patch.object(bot, "send_awg_files", new_callable=AsyncMock) as send, \
+                patch.object(bot, "menu_header", return_value="menu"), patch.object(bot, "main_menu"):
+            await bot.on_cb(cb, state)
+            buttons = show.await_args.args[2].inline_keyboard
+            cb.data = f"awgpreset:{svc}:{ttl}:{preset}"
+            self.assertIn(cb.data, [b.callback_data for row in buttons for b in row])
+            await bot.on_cb(cb, state)
+            state.get_data.return_value = state.set_data.await_args.args[0]
+            await bot.on_name(msg, state)
+            cmd = [bot.CLIENT_SH, "add", "phone", svc]
+            if ttl:
+                cmd += ["--ttl", ttl]
+            if preset != "default":
+                cmd += ["--client-preset", preset]
+            run.assert_called_once_with(cmd)
+            send.assert_awaited_once_with(42, svc, "phone")
+
+    def test_legacy_and_unknown_callbacks(self):
+        async def check():
+            cb = SimpleNamespace(message=SimpleNamespace(chat=SimpleNamespace(id=42)), answer=AsyncMock())
+            with patch.object(bot, "primary_version", return_value="3.0"), \
+                    patch.object(bot, "ask_name", new_callable=AsyncMock) as ask:
+                for preset in ("testa", "testb", "testc", "invalid"):
+                    cb.data = f"awgpreset:awg3::{preset}"
+                    await bot.on_cb(cb, AsyncMock())
+                cb.data = "awgpreset:awg2::invalid"
+                await bot.on_cb(cb, AsyncMock())
+                ask.assert_not_awaited()
+                cb.data = "awgsvc:awg3"
+                await bot.on_cb(cb, AsyncMock())
+                self.assertEqual(ask.await_args.kwargs["preset"], "default")
+        asyncio.run(check())
+
+    def test_resend_uses_saved_marker(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(bot, "CLIENT_DIR", root), \
+                patch.object(bot.bot, "send_document", new_callable=AsyncMock) as send, \
+                patch.object(bot.bot, "send_message", new_callable=AsyncMock), patch.object(bot, "FSInputFile"):
+            path = Path(root) / "awg2/awg2-phone-am.conf"
+            path.parent.mkdir()
+            for label in ("TestA", "TestB", "TestC", ""):
+                path.write_text("# awg-client-preset = " + label.lower() if label else "[Interface]")
+                asyncio.run(bot.send_awg_files(42, "awg2", "phone"))
+                caption = send.await_args.kwargs["caption"]
+                self.assertEqual([x for x in ("TestA", "TestB", "TestC") if x in caption],
+                                 [label] if label else [])
+
+    def test_single_layer_menu(self):
+        async def check():
+            cb = SimpleNamespace(message=SimpleNamespace(chat=SimpleNamespace(id=42)),
+                                 data="awg:menu", answer=AsyncMock())
+            with patch.object(bot, "has_parallel31", return_value=False), \
+                    patch.object(bot, "layers_available", return_value=(True, False)), \
+                    patch.object(bot, "show", new_callable=AsyncMock) as show:
+                await bot.on_cb(cb, AsyncMock())
+                keys = [b.callback_data for row in show.await_args.args[2].inline_keyboard for b in row]
+                self.assertIn("awgpreset:awg2::testa", keys)
+                self.assertIn("clients:menu", keys)
+        asyncio.run(check())
+
+    def test_packet_shapes(self):
+        import re
+        self.assertEqual(client_testa.PACKETS["testc"], "<r 64>")
+        match = re.fullmatch(r"<r 2><b 0x([0-9a-f]+)><rc 62><b 0x([0-9a-f]+)>",
+                             client_testa.PACKETS["testb"])
+        self.assertIsNotNone(match)
+        packet = b"ID" + bytes.fromhex(match[1]) + b"a" * 62 + bytes.fromhex(match[2])
+        self.assertEqual(len(packet), 128)
+        self.assertEqual(packet[2:13].hex(), "858000010002000000003e")
+        self.assertEqual(packet[75:96], b"\x04cdns\x06icloud\x03com\0\0\1\0\1")
+        for offset in (96, 112):
+            self.assertEqual(packet[offset:offset+12].hex(), "c00c000100010000012c0004")
+
+    def test_large_uri(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(bot, "CLIENT_DIR", root), \
+                patch.object(bot.bot, "send_document", new_callable=AsyncMock) as send, \
+                patch.object(bot.bot, "send_message", new_callable=AsyncMock), patch.object(bot, "FSInputFile") as file:
+            path = Path(root) / "awg2/awg2-phone.vpn"
+            path.parent.mkdir()
+            path.write_text("vpn://" + "a" * 4500)
+            asyncio.run(bot.send_awg_files(42, "awg2", "phone"))
+            file.assert_called_once_with(str(path), filename="phone-vpn.txt")
+            send.assert_awaited_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

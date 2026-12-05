@@ -414,7 +414,7 @@ check_v3_stale() {  # check_v3_stale <путь .v3> <объявлена ли в 
 # смены MTU выданные конфиги молча остаются на прежнем. Вред тише, чем у порта:
 # соединение встаёт, мелкие запросы ходят, а крупные пакеты пропадают.
 check_client_mtu() {  # check_client_mtu <объявленный MTU> <каталог> <метка>
-    local want="$1" cldir="$2" label="$3" f got n=0 diff_n=0 sample=""
+    local want="$1" cldir="$2" label="$3" f got expected custom=0 n=0 diff_n=0 sample=""
     [ -n "$want" ] || return 0            # не объявлен — сравнивать не с чем
     [ -d "$cldir" ] || return 0
     for f in "$cldir"/*-am.conf; do
@@ -422,15 +422,22 @@ check_client_mtu() {  # check_client_mtu <объявленный MTU> <ката�
         got="$(sed -n 's/^MTU *= *//p' "$f" 2>/dev/null | head -1 || true)"
         [ -n "$got" ] || continue         # в конфиге нет MTU — не наш случай
         n=$((n + 1))
-        [ "$got" = "$want" ] && continue
+        expected="$want"
+        if grep -Eq '^[[:space:]]*# awg-client-preset = test[abc][[:space:]]*$' "$f"; then
+            expected=1280
+            custom=$((custom + 1))
+        fi
+        [ "$got" = "$expected" ] && continue
         diff_n=$((diff_n + 1))
-        [ -n "$sample" ] || sample="$(basename "$f") → $got"
+        [ -n "$sample" ] || sample="$(basename "$f") → $got (ожидается $expected)"
     done
     [ "$n" = 0 ] && return 0
-    if [ "$diff_n" = 0 ]; then
+    if [ "$diff_n" = 0 ] && [ "$custom" -gt 0 ]; then
+        ok "$label: MTU проверен у $n конфигов, из них $custom с MTU 1280 по пресету"
+    elif [ "$diff_n" = 0 ]; then
         ok "$label: у всех $n конфигов MTU $want"
     else
-        warn "$label: у $diff_n из $n конфигов другой MTU ($sample), объявлен $want" \
+        warn "$label: у $diff_n из $n конфигов другой MTU ($sample), MTU слоя $want" \
              "мелкие запросы ходят, крупные пропадают — раздай конфиги заново, regen-all MTU не меняет"
     fi
 }

@@ -673,6 +673,17 @@ def svc_is_v3(svc: str) -> bool:
     return svc in ("awg3", "awg31")
 
 
+CLIENT_PRESETS = {
+    "testa": "TestA · QUIC Initial (МТС)",
+    "testb": "TestB · DNS-ответ, 128 байт",
+    "testc": "TestC · Случайные 64 байта",
+}
+
+
+def preset_note(preset):
+    return " · " + CLIENT_PRESETS[preset].split(" · ")[0] if preset in CLIENT_PRESETS else ""
+
+
 def endpoint_note(path: str) -> str:
     # The user may have kept older files. Show exactly what this attachment uses.
     with open(path, encoding="utf-8") as conf:
@@ -687,9 +698,13 @@ async def send_awg_files(chat: int, svc: str, name: str):
     base = os.path.join(CLIENT_DIR, svc, f"{svc}-{name}")
     conf, qr, vpn = base + "-am.conf", base + ".png", base + ".vpn"
     if os.path.exists(conf):
+        with open(conf, encoding="utf-8") as stream:
+            markers = {line.strip() for line in stream if line.lstrip().startswith("# awg-client-preset")}
+            preset = next((preset_note(key) for key in CLIENT_PRESETS
+                           if "# awg-client-preset = " + key in markers), "")
         await bot.send_document(
             chat, FSInputFile(conf, filename=f"{name}.conf"),
-            caption=f"📄 {svc}/{name} — AmneziaWG" + endpoint_note(conf)
+            caption=f"📄 {svc}/{name} — AmneziaWG" + preset + endpoint_note(conf)
                     + (profile_note(conf) if svc_is_v3(svc) else ""))
     # getsize > 0 — страховка от битого нулевого PNG: send_photo на пустом файле
     # роняет хендлер целиком, и пользователь остаётся с «⏳ Создаю…» навсегда.
@@ -703,11 +718,14 @@ async def send_awg_files(chat: int, svc: str, name: str):
             chat, "ℹ️ QR не сгенерирован: конфиг не влезает в QR-код. "
                   "Импортируй файл .conf или ссылку vpn:// ниже.")
     if os.path.exists(vpn):
-        uri = open(vpn, encoding="utf-8").read().strip()
-        await bot.send_message(chat, "🔗 <b>Ссылка vpn:// для приложения Amnezia</b>:",
-                               parse_mode="HTML")
-        for chunk in (uri[i:i + 3800] for i in range(0, len(uri), 3800)):
-            await bot.send_message(chat, f"<code>{html.escape(chunk)}</code>", parse_mode="HTML")
+        with open(vpn, encoding="utf-8") as stream:
+            uri = stream.read().strip()
+        if len(uri) > 4096:
+            await bot.send_document(chat, FSInputFile(vpn, filename=f"{name}-vpn.txt"),
+                                    caption="🔗 Скопируй ссылку vpn:// целиком из файла в AmneziaVPN.")
+            return
+        await bot.send_message(chat, "🔗 <b>Ссылка vpn:// для приложения Amnezia</b>", parse_mode="HTML")
+        await bot.send_message(chat, f"<code>{html.escape(uri)}</code>", parse_mode="HTML")
 
 
 # ── /start ───────────────────────────────────────────────────────────────────
@@ -751,13 +769,15 @@ async def on_name(m: Message, state: FSMContext):
         svc = data["svc"]; ttl = data.get("ttl")
         await upd(f"⏳ Создаю <b>{html.escape(name)}</b> ({svc})…")
         cmd = [CLIENT_SH, "add", name, svc] + (["--ttl", ttl] if ttl else [])
+        preset = data.get("preset")
+        if preset in CLIENT_PRESETS:
+            cmd.extend(["--client-preset", preset])
         rc, out, err = run(cmd)
         if rc != 0:
             return await upd(f"❌ {html.escape(err or out)}", main_menu())
         await send_awg_files(m.chat.id, svc, name)
-        await upd(f"✅ <b>{html.escape(name)}</b> ({svc}) готов"
+        await upd(f"✅ <b>{html.escape(name)}</b> ({svc}) готов" + preset_note(preset)
                   + (f" · удалится через {ttl}" if ttl else ""))
-        await m.answer(menu_header(), parse_mode="HTML", reply_markup=main_menu())
     await m.answer(menu_header(), parse_mode="HTML", reply_markup=main_menu())
 
 
@@ -866,10 +886,7 @@ async def on_cb(c: CallbackQuery, state: FSMContext):
                               kb([[("AmneziaWG 2.0", "awgsvc:awg2")],
                                   [(service_title("awg3"), "awgsvc:awg3")],
                                   back("clients:menu")]))
-        return await ask_name(c, state, kind="awg", svc=("awg3" if _l3 else "awg2"))
-
-    if d.startswith("awgsvc:"):
-        return await ask_name(c, state, kind="awg", svc=d.split(":", 1)[1])
+        d = "awgsvc:" + ("awg3" if _l3 else "awg2")
 
     if d == "temp:menu":
         _l2, _l3 = layers_available()
@@ -890,9 +907,31 @@ async def on_cb(c: CallbackQuery, state: FSMContext):
             [("1 день", f"tempad:{svc}:1d"), ("7 дней", f"tempad:{svc}:7d")],
             [("30 дней", f"tempad:{svc}:30d")], back("temp:menu")]))
 
-    if d.startswith("tempad:"):
-        _, svc, ttl = d.split(":")
-        return await ask_name(c, state, kind="temp_awg", svc=svc, ttl=ttl)
+    if d.startswith(("awgsvc:", "tempad:", "awgpreset:")):
+        parts = d.split(":")
+        action = parts[0]
+        if len(parts) != {"awgsvc": 2, "tempad": 3, "awgpreset": 4}[action]:
+            return
+        svc = parts[1]
+        ttl = parts[2] if action != "awgsvc" else ""
+        if svc not in SVC_TAG or ttl not in ("", "1h", "6h", "1d", "7d", "30d"):
+            return
+        if action == "tempad" and not ttl:
+            return
+        legacy = svc == "awg3" and primary_version() != "3.1"
+        if action != "awgpreset" and not legacy:
+            prefix = f"awgpreset:{svc}:{ttl}:"
+            previous = "temptype:" + svc if ttl else ("awg:menu" if has_parallel31() or all(layers_available()) else "clients:menu")
+            rows = [[("По настройкам слоя", prefix + "default")]]
+            rows.extend([(label, prefix + key)] for key, label in CLIENT_PRESETS.items())
+            return await show(c, service_title(svc) + (f" · {ttl}" if ttl else "") +
+                              "\n\nВыберите маскировку нового клиента. У каждого TestA свой пакет QUIC. "
+                              "Он сохраняется при повторной выдаче. Для TestA/B/C Jc = 0, MTU = 1280. "
+                              "Настройки сервера и других клиентов сохранятся.", kb(rows + [back(previous)]))
+        preset = parts[3] if action == "awgpreset" else "default"
+        if preset != "default" and (legacy or preset not in CLIENT_PRESETS):
+            return
+        return await ask_name(c, state, kind="temp_awg" if ttl else "awg", svc=svc, ttl=ttl, preset=preset)
 
     if d == "upd:menu":
         return await show(c, "🔄 <b>Обновление</b>", upd_menu())

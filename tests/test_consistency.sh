@@ -343,6 +343,21 @@ else
         *) bad "число не названо" "$out" ;;
     esac
 
+    for preset in testa testb testc; do
+        D="$WORK/$preset"; mkm "$D" 1420 1280
+        echo "# awg-client-preset = $preset" >>"$D/x-c2-am.conf"
+        out="$(mtu 1420 "$D")"
+        case "$out" in
+            *WARN*|*BAD*) bad "ошибка MTU у $preset" "$out" ;;
+            *) ok "MTU 1280 разрешён для $preset" ;;
+        esac
+        echo "# awg-client-preset = $preset" >>"$D/x-c1-am.conf"
+        out="$(mtu 1420 "$D")"
+        case "$out" in
+            *WARN*) ok "чужой MTU у $preset замечен" ;;
+            *) bad "пропущен неверный MTU у $preset" "$out" ;;
+        esac
+    done
     D="$WORK/m2"; mkm "$D" 1420 1280 1420 1280
     out="$(mtu 1420 "$D")"
     case "$out" in

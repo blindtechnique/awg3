@@ -136,6 +136,7 @@ run "патч сигнатуры setup_udp_tunnel_sock: порядок, гром
     bash tests/test_kmod_udp_sig.sh
 
 run "AmneziaWG 3.1, совместимость и откат" "$PY" tests/test_awg31.py
+run "TestA, TestB, TestC в Telegram" "$PY" tests/test_bot_testa.py
 run "Independent parallel 3.1" "$PY" tests/test_parallel31.py
 
 head_ "Диагностика"

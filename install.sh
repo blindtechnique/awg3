@@ -858,6 +858,7 @@ finish_go_start() {
 # ── раскладка кода ───────────────────────────────────────────────────────────
 deploy_files() {
     log "Раскладка в $DEST"
+    python3 "$REPO_DIR/bin/client_testa.py" --ensure-crypto || return 1
     mkdir -p "$DEST" "$CLIENT_DIR" "$AWG_DIR"
     cp "$REPO_DIR"/bin/*.sh "$REPO_DIR"/bin/*.py "$DEST/"
     cp "$REPO_DIR"/obfuscation/*.py "$DEST/"

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # awg-client.sh — клиенты AmneziaWG.
 #
-#   awg-client add  <имя> [awg2|awg3|awg31] [--ttl 2h]   создать (conf + QR + vpn://)
+#   awg-client add  <имя> [awg2|awg3|awg31] [--ttl 2h] [--client-preset default|testa|testb|testc]   создать (conf + QR + vpn://)
 #   awg-client del  <имя> [awg2|awg3|awg31]              удалить
 #   awg-client list [awg2|awg3|awg31]                    список
 #   awg-client regen-all [awg2|awg3|awg31]               пересобрать конфиги под
@@ -161,6 +161,7 @@ load_obfuscation() {
             done
         fi
     fi
+    PROFILE_TRAILERS="${AWG_RandomTrailers:-}"
     AWG_OBFUSCATION=""
     local k v val
     for k in $keys; do
@@ -213,6 +214,14 @@ add_client() {
         note=" · до $(date -d "@$when" '+%Y-%m-%d %H:%M')"
     fi
     resolve_service "$svc"; load_obfuscation
+    if [ "$4" != default ]; then
+        if [ "$SVC" = awg3 ] && [ "$PROFILE_TRAILERS" != on ]; then
+            die "TestA, TestB и TestC доступны только на слоях 2.0 и 3.1"
+        fi
+        MTU=1280
+        AWG_OBFUSCATION="$(python3 "$(dirname "$STATE_TOOL")/client_testa.py" "$4" <<<"$AWG_OBFUSCATION")" \
+            || die "Не удалось подготовить $4"
+    fi
     local outdir="${CLIENT_DIR}/${SVC}"; mkdir -p "$outdir"
     local conf="${outdir}/${SVC}-${name}-am.conf"
     [ -f "$conf" ] && die "клиент '$name' ($SVC) уже существует"
@@ -391,10 +400,17 @@ regen_all() {
             [ -f "$conf" ] || continue
             name="$(basename "$conf" | sed "s/^${svc}-//;s/-am.conf//")"
             before="$(md5sum "$conf" | cut -d" " -f1)"
-            python3 - "$conf" "$AWG_OBFUSCATION" <<'PY'
+            python3 - "$conf" "$AWG_OBFUSCATION" "$(dirname "$STATE_TOOL")" <<'PY'
 import sys
 path, block = sys.argv[1], sys.argv[2]
 txt = open(path, encoding="utf-8").read().splitlines()
+preset = None
+if any(line.strip().startswith("# awg-client-preset = ") for line in txt):
+    sys.path.insert(0, sys.argv[3])
+    import client_testa
+    preset = client_testa.saved_preset(txt)
+    if preset:
+        block = client_testa.render(block, preset, saved=txt)
 obf = {"Jc","Jmin","Jmax","S1","S2","S3","S4","H1","H2","H3","H4","I1","I2","I3","I4","I5",
        "HeaderProtectionKey","ContentPaddingAddition","RekeyAfterTime","RekeyTimeout",
        "RejectAfterTime","KeepaliveTimeout","MaxHandshakeAttempts","RandomTrailers","DisableCookies"}
@@ -414,10 +430,17 @@ for line in txt:
             out.append("")
             out.extend(block.splitlines()); out.append("")
         in_iface = False; out.append(line); continue
+    if preset and in_iface:
+        if key == "MTU": continue
+        if line.strip() == "# awg-client-preset = " + preset: out.append("MTU = 1280")
     if key in obf:
         continue
     out.append(line)
-open(path, "w", encoding="utf-8").write("\n".join(out) + "\n")
+# Preserve old files byte for byte when only the separator before the
+# obfuscation block differs. Clients only need a new file for real changes.
+if [line for line in out if line.strip()] != [line for line in txt if line.strip()]:
+    with open(path, "w", encoding="utf-8") as stream:
+        stream.write("\n".join(out) + "\n")
 PY
             after="$(md5sum "$conf" | cut -d" " -f1)"
             "$PY" "$EXPORT" "$conf" --name "${svc}-${name}" \
@@ -494,11 +517,14 @@ esac
 
 case "${1:-}" in
     add)
-        [ $# -ge 2 ] || die "укажи имя: add <имя> [awg2|awg3|awg31] [--ttl 2h]"
-        name="$2"; svc=""; ttl=""
+        [ $# -ge 2 ] || die "укажи имя: add <имя> [awg2|awg3|awg31] [--ttl 2h] [--client-preset default|testa|testb|testc]"
+        name="$2"; svc=""; ttl=""; preset=""
         shift 2
         while [ $# -gt 0 ]; do
             case "$1" in
+                --client-preset)
+                    [[ -z "$preset" && "${2:-}" =~ ^(default|testa|testb|testc)$ ]] || die "Укажите один --client-preset default|testa|testb|testc"
+                    preset="$2"; shift 2 ;;
                 --ttl) [ -n "${2:-}" ] && [ -z "$ttl" ] || die "Укажите один срок --ttl"; ttl="$2"; shift 2 ;;
                 awg2|awg3|awg31|2|3|31|3.1) svc="$1"; shift ;;
                 # молчаливое игнорирование незнакомого слова прячет опечатки:
@@ -507,7 +533,7 @@ case "${1:-}" in
             esac
         done
         [ ! -e "$AWG_DIR/.restore-in-progress" ] || die "Сначала завершите восстановление"
-        add_client "$name" "$svc" "$ttl" ;;
+        add_client "$name" "$svc" "$ttl" "${preset:-default}" ;;
     del)
         [ $# -ge 2 ] || die "укажи имя: del <имя> [awg2|awg3|awg31]"
         del_client "$2" "${3:-}" ;;
