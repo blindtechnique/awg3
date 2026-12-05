@@ -8,6 +8,7 @@ awg_bot.py — Telegram-бот управления сервером AmneziaWG.
 """
 
 import asyncio
+from pathlib import Path
 import tempfile
 import glob
 import html
@@ -66,22 +67,149 @@ class Flow(StatesGroup):
 
 
 
-def update_command(url):
-    """Check download and installed revision before writing the success marker."""
-    base = "https://raw.githubusercontent.com/blindtechnique/awg3/"
-    setup = 'set -uo pipefail\nwork=$(mktemp -d) || exit 1\ntrap \'rm -rf "$work"\' EXIT\n'
-    if url.startswith(base) and url.endswith("/install.sh"):
-        branch = url[len(base):-len("/install.sh")]
+UPDATE_UNIT = "az-awg-update"
+UPDATE_LOG = f"{LOG_DIR}/az-awg-update.log"
+UPDATE_STATUS = STATUS_FILE + ".safe"
+UPDATE_ROOT = Path("/opt/awg3")
+UPDATE_CLI = "/usr/local/bin/awg3-update"
+OFFICIAL = "https://raw.githubusercontent.com/blindtechnique/awg3/"
+UPDATE_LABELS = {
+    "starting": "⏳ Загружаю обновление и готовлю резервную копию.",
+    "updating": "⏳ Копия проверена. Обновляю сервер.",
+    "checking": "🔎 Проверяю настройки, службы и туннели.",
+    "recovering": "↩️ Проверка или установка не прошла. Возвращаю предыдущую версию.",
+    "ok": "✅ Обновление установлено. Проверка пройдена.",
+    "rolled_back": "↩️ Обновление отменено. Предыдущая версия восстановлена и проверена.",
+    "recovery_failed": "🚨 Откат или повторная проверка не завершились успешно. Проверьте сервер по SSH.",
+    "unknown": "⚠️ Нет подтверждения успешного обновления. Проверьте журнал на сервере.",
+}
+FINAL_CODES = {"ok": 0, "rolled_back": 2, "recovery_failed": 3}
+
+
+def save_update(data):
+    data = dict(data, time=int(time.time()))
+    with tempfile.NamedTemporaryFile("w", dir=Path(UPDATE_STATUS).parent, delete=False) as f:
+        json.dump(data, f)
+    try:
+        os.replace(f.name, UPDATE_STATUS)
+    finally:
+        Path(f.name).unlink(missing_ok=True)
+
+
+def read_update():
+    try:
+        data = json.loads(Path(UPDATE_STATUS).read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def update_text(data):
+    if not data:
+        return "Пока нет сведений об обновлении через бота."
+    phase = data.get("phase")
+    if phase not in FINAL_CODES and phase != "unknown" and not unit_active(UPDATE_UNIT):
+        phase = "unknown"
+    lines = [UPDATE_LABELS.get(phase, UPDATE_LABELS["unknown"])]
+    if data.get("time"):
+        lines.append(time.strftime("%d.%m.%Y %H:%M:%S UTC", time.gmtime(data["time"])))
+    if data.get("backup"):
+        lines.append("Архив на VPS\n<code>" + html.escape(str(data["backup"])) + "</code>")
+    lines.append("Журнал на VPS\n<code>" + UPDATE_LOG + "</code>")
+    return "\n\n".join(lines)
+
+
+def start_update():
+    # A separate service keeps the running Python process alive when the bot
+    # is replaced or rolled back. systemd also rejects concurrent starts.
+    if not (UPDATE_ROOT / "bot.env").is_file():
+        return "Не найден bot.env. Сначала обновите сервер по SSH."
+    if unit_active(UPDATE_UNIT):
+        return "Обновление уже выполняется. Откройте результат через несколько минут."
+    try:
+        fd = os.open(UPDATE_LOG, os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+    except OSError:
+        return "Не удалось открыть журнал обновления на VPS."
+    rc, _, _ = run(["systemd-run", "--collect", "--unit=" + UPDATE_UNIT,
+                    "-p", "Type=exec", "-p", f"EnvironmentFile={UPDATE_ROOT}/bot.env",
+                    "-p", "StandardOutput=append:" + UPDATE_LOG,
+                    "-p", "StandardError=append:" + UPDATE_LOG,
+                    "--", sys.executable, os.path.abspath(__file__), "--update-worker"], timeout=30)
+    if rc:
+        return "Не удалось подтвердить запуск. Проверьте на VPS командой systemctl status az-awg-update."
+    return "⏳ Обновление запущено. Бот может перезапуститься. Итог придёт отдельным сообщением."
+
+
+def run_update():
+    # Credentials are read by systemd, never passed on the command line or to git.
+    env = {k: v for k, v in os.environ.items() if k not in ("AWG_BOT_TOKEN", "AWG_BOT_ADMINS")}
+    env["AWG_UPDATE_RESULT"] = UPDATE_STATUS
+
+    def execute(args):
+        return subprocess.run(args, stdin=subprocess.DEVNULL, env=env).returncode
+
+    if INSTALL_SH_URL.startswith(OFFICIAL) and INSTALL_SH_URL.endswith("/install.sh"):
+        # Prefer the channel recorded by the last installation over an old bot URL.
+        branch_file = UPDATE_ROOT / ".branch"
+        branch = (branch_file.read_text().strip() if branch_file.is_file()
+                  else INSTALL_SH_URL[len(OFFICIAL):-len("/install.sh")])
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", branch):
             raise ValueError("Недопустимая ветка")
-        return (setup + f"export AWG_REPO_BRANCH={shlex.quote(branch)}\n"
-                'if git clone --depth 1 --branch "$AWG_REPO_BRANCH" '
-                'https://github.com/blindtechnique/awg3 "$work/repo" && '
-                'expected=$(git -C "$work/repo" rev-parse HEAD) && '
-                'bash "$work/repo/install.sh" --update && '
-                'actual=$(cat /opt/awg3/.rev) && [[ $actual =~ ^[0-9a-f]{7,40}$ && $expected == "$actual"* ]];')
-    return (setup + f'if curl -fsSL -- {shlex.quote(url)} >"$work/install.sh" && '
-            'test -s "$work/install.sh" && bash -n "$work/install.sh" && bash "$work/install.sh" --update;')
+        return execute([UPDATE_CLI, branch])
+    # Keep explicitly configured mirrors. Never fall back to plain --update.
+    with tempfile.TemporaryDirectory() as work:
+        script = Path(work) / "install.sh"
+        if execute(["curl", "-fsSL", "-o", str(script), "--", INSTALL_SH_URL]):
+            return 1
+        if "# AWG_SAFE_UPDATE_API=1" not in script.read_text().splitlines() or execute(["bash", "-n", str(script)]):
+            print("Установщик не подтвердил поддержку отката и отчёта для бота.", flush=True)
+            return 1
+        return execute(["bash", str(script), "--safe-update"])
+
+
+async def notify_update(text):
+    pending = set(ADMINS)
+    for attempt in range(30):
+        for admin in list(pending):
+            try:
+                await bot.send_message(admin, text, parse_mode="HTML")
+            except Exception:
+                continue
+            pending.remove(admin)
+        if not pending:
+            return
+        if attempt < 29:
+            await asyncio.sleep(10)
+    print("Не всем администраторам удалось отправить результат. Он доступен в меню.", flush=True)
+
+
+async def update_worker():
+    save_update({"phase": "starting"})
+    try:
+        rc = await asyncio.to_thread(run_update)
+    except (OSError, ValueError) as exc:
+        print("Ошибка запуска обновления — " + type(exc).__name__, flush=True)
+        rc = 1
+    data = read_update()
+    # A failed download or invalid argument can also exit with 2 or 3.
+    # Require both the installer's explicit outcome and the corresponding exit code.
+    if FINAL_CODES.get(data.get("phase")) != rc:
+        data["phase"] = "unknown"
+        rc = 1
+    save_update(data)
+    await notify_update(update_text(data))
+    return rc
+
+
+async def worker_main():
+    try:
+        return await update_worker()
+    finally:
+        await bot.session.close()
 
 
 def is_admin(cid: int) -> bool:
@@ -371,7 +499,8 @@ def main_menu() -> InlineKeyboardMarkup:
 def upd_menu() -> InlineKeyboardMarkup:
     return kb([
         [("🔎 Проверить обновления", "upd:check")],
-        [("🧬 Обновить код сервера", "upd:awg")],
+        [("🛡 Безопасное обновление AWG", "upd:awg")],
+        [("📋 Результат обновления", "upd:result")],
         [("🛠 Перенастроить обфускацию", "reconf:preset")],
         back(),
     ])
@@ -774,30 +903,24 @@ async def on_cb(c: CallbackQuery, state: FSMContext):
             None, lambda: run(["/opt/awg3/awg-upstream-check.sh"], timeout=90))
         body = html.escape((out or err or "").strip()[-3000:]) or "(пусто)"
         head = ("🔎 <b>Проверка обновлений</b>\n"
-                + ("Есть что обновить — кнопка «Обновить код сервера»."
+                + ("Есть что обновить — кнопка «Безопасное обновление AWG»."
                    if rc == 10 else "Всё актуально.")
                 + "\n\n")
         return await show(c, head + f"<pre>{body}</pre>", kb([
-            [("🧬 Обновить код сервера", "upd:awg")], back("upd:menu")]))
+            [("🛡 Безопасное обновление AWG", "upd:awg")], back("upd:menu")]))
 
-    if d == "upd:awg":
-        return await show(c, "🧬 <b>Обновление кода сервера</b>\n\n"
-                          "Подтянет свежий код и бота с GitHub. Обфускация, "
-                          "порты и клиенты не меняются. В конце <b>бот "
-                          "перезапустится</b> — итог пришлю после рестарта.",
-                          kb([[("✅ Обновить", "updawg:go")], back("upd:menu")]))
-    if d == "updawg:go":
-        logf = f"{LOG_DIR}/az-awg-update.log"
-        write_status_flag(awg_upd="running", awg_reported=False)
-        marker_ok = f"python3 - <<'PYEOF'\nimport json\ns = {{}}\ntry: s = json.load(open('{STATUS_FILE}'))\nexcept Exception: pass\ns['awg_upd'] = 'ok'\njson.dump(s, open('{STATUS_FILE}', 'w'))\nPYEOF"
-        marker_fail = marker_ok.replace("'ok'", "'fail'")
-        script = (update_command(INSTALL_SH_URL) + "\n"
-                  f"then {marker_ok}\nelse {marker_fail}\nexit 1\nfi")
-        rc, _, err = start_bg_unit("az-awg-update", ["bash", "-c", script], logf)
-        if rc != 0:
-            return await show(c, f"❌ {html.escape(err)[:400]}", kb([back("upd:menu")]))
-        return await watch_unit(c, "az-awg-update", logf, "🧬 <b>Обновление кода…</b>",
-                                "Если бот перезапустился — итог придёт отдельным сообщением.")
+    if d == "upd:result":
+        return await show(c, update_text(read_update()),
+                          kb([[("🔄 Обновить статус", "upd:result")], back("upd:menu")]))
+    if d in ("upd:awg", "updawg:go"):
+        return await show(c, "🛡 <b>Безопасное обновление AWG</b>\n\n"
+                          "Сначала сохраню и проверю бэкап. После установки проверю настройки, "
+                          "клиентов и туннели. При ошибке верну предыдущую версию и повторю проверку.\n\n"
+                          "Возможен короткий разрыв связи. Итог получат администраторы.",
+                          kb([[("✅ Обновить с откатом при ошибке", "updawg:safe")], back("upd:menu")]))
+    if d == "updawg:safe":
+        message = await asyncio.to_thread(start_update)
+        return await show(c, message, kb([[("📋 Результат обновления", "upd:result")], back("upd:menu")]))
 
     # ── перенастройка обфускации кнопками (порты и клиентские ключи не меняются)
     #    reconf:*  — слой 2.0, reconf3:* — слой 3.0. Шаги и вид меню одинаковые.
@@ -1024,6 +1147,7 @@ async def on_document(m: Message):
     await m.answer(menu_header(), parse_mode="HTML", reply_markup=main_menu())
 
 
+# Compatibility with completion markers left by the previous bot.
 async def report_pending():
     """После рестарта бота (перезагрузка сервера / обновление слоя) — отчитаться
     о завершившихся фоновых операциях. Флаг reported ставится ТОЛЬКО после
@@ -1067,4 +1191,6 @@ async def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--update-worker"]:
+        sys.exit(asyncio.run(worker_main()))
     asyncio.run(main())

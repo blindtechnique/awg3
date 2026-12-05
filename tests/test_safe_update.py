@@ -1,5 +1,6 @@
 """Exercise the update gate with real signed archives and isolated service stubs."""
 import fcntl
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -41,6 +42,7 @@ class Update(unittest.TestCase):
                      patch.multiple(ar, validate=lambda *args: {"wg": ("unit", 123, "vpn", "2")},
                                     verify_live=lambda *args: self.calls.append("live")),
                      patch.dict(os.environ, AWG_REPO_BRANCH="beta", BACKUP_PASS="", AWG_LOCK=str(self.root / "lock"),
+                                AWG_UPDATE_RESULT=str(self.root / "result.json"),
                                 AWG_BACKUP_DIR=str(self.root)), patch.object(os, "geteuid", return_value=0)):
             mock.start()
             self.addCleanup(mock.stop)
@@ -107,6 +109,8 @@ class Update(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, args)
             for name, value in (("branch", "beta"), ("rev", "a" * 12)):
                 (su.DEST / (su.PREFIX + name)).write_text(value)
+            if self.fault == "revision":
+                (su.DEST / (su.PREFIX + "rev")).write_text("wrong")
             if not su.UNIT.exists():
                 return
             su.UNIT.write_text("EnvironmentFile=bot.env\n")
@@ -129,6 +133,9 @@ class Update(unittest.TestCase):
         su.main(ROOT)
         self.assertEqual(self.calls, ["backup", "update", "doctor", "live"])
         backup, = self.root.glob("*/backup.tar.gz")
+        outcome = json.loads((self.root / "result.json").read_text())
+        self.assertEqual(outcome["phase"], "ok")
+        self.assertEqual(outcome["backup"], str(backup))
         self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
         self.assertEqual(backup.parent.stat().st_mode & 0o777, 0o700)
 
@@ -138,10 +145,14 @@ class Update(unittest.TestCase):
             with self.assertRaises((ValueError, subprocess.CalledProcessError)):
                 su.main(ROOT)
             self.assertFalse(self.ctl)
+            self.assertFalse((self.root / "result.json").exists())
         else:
             with self.assertRaises(su.UpdateFailure) as result:
                 su.main(ROOT)
             self.assertEqual(result.exception.code, 3 if fault in ("restart", "recheck") else 2)
+            outcome = json.loads((self.root / "result.json").read_text())
+            self.assertEqual(outcome["phase"], "rolled_back" if result.exception.code == 2 else "recovery_failed")
+            self.assertTrue(Path(outcome["backup"]).is_file())
             if fault != "restart":
                 calls.append("recheck")
                 if fault != "recheck":
@@ -205,6 +216,9 @@ class Update(unittest.TestCase):
 
     def test_update_failure(self):
         self.fails("update", ["backup", "update"])
+
+    def test_wrong_revision(self):
+        self.fails("revision", ["backup", "update"])
 
     def test_lost_admin(self):
         self.fails("admins", ["backup", "update"])

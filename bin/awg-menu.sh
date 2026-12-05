@@ -440,7 +440,8 @@ while :; do
     echo "  13) Telegram-бот"
     echo "  14) Адрес подключения клиентов 2.0 и 3.1"
     echo "  15) Домен маскировки клиентов 3.1"
-    echo "  16) Удалить AmneziaWG полностью"
+    echo "  16) Безопасное обновление с автоматическим откатом"
+    echo "  17) Удалить AmneziaWG полностью"
     echo "   0) Выход"
     printf '\n  Выбор: '
     read -r choice || exit 0
@@ -460,7 +461,14 @@ while :; do
         13) screen_bot ;;
         14) profile_settings --endpoints ;;
         15) profile_settings --mimic31 ;;
-        16) screen_uninstall ;;
+        16)
+            echo "Сначала будет создан бэкап. При ошибке вернётся предыдущая версия."
+            read -rp "Обновить сервер? [y/N] " confirm || exit 0
+            case "${confirm,,}" in
+                y|yes|д|да) exec /usr/local/bin/awg3-update ;;
+            esac
+            ;;
+        17) screen_uninstall ;;
         0|q|"") clear; exit 0 ;;
         *) ;;
     esac

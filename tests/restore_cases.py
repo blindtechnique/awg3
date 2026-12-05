@@ -1,5 +1,4 @@
 """Exercise actual CLI operations without root, network, mounts or a live systemd."""
-import ast
 import fcntl
 import os
 from pathlib import Path
@@ -317,32 +316,6 @@ esac''')
         self.assertFalse(stale.exists())
         profile.write_text("AWG_RandomTrailers=on\n")
         self.call("awg-backup.sh", "backup", self.file, fail=True)
-
-
-    def test_bot_download_failure(self):
-        import re
-        import shlex
-        tree = ast.parse((ROOT / "bot/awg_bot.py").read_text())
-        func = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "update_command")
-        scope = {"shlex": shlex, "re": re}
-        exec(compile(ast.Module(body=[func], type_ignores=[]), "<bot>", "exec"), scope)
-        self.stub("curl", "exit 22")
-        code = scope["update_command"]("https://example.invalid/update") + "\nthen exit 0; else exit 1; fi"
-        self.assertEqual(subprocess.run(["bash", "-c", code], env=self.env).returncode, 1)
-        repo = "az-awg2" if AZ else "awg3"
-        rev = "/.layer-rev" if AZ else "/.rev"
-        official = "https://raw.githubusercontent.com/blindtechnique/" + repo + "/beta/install.sh"
-        code = scope["update_command"](official).replace(DEST + rev, str(self.d / "revision"))
-        code += "\nthen exit 0; else exit 1; fi"
-        self.stub("git", """if [ "$1" = clone ]; then
-    [ "$AWG_REPO_BRANCH" = beta ] || exit 9
-    for dst in "$@"; do :; done
-    mkdir "$dst" && echo 'exit 0' >"$dst/install.sh"
-else echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; fi""")
-        (self.d / "revision").write_text("bbbbbbbbbbbb")
-        self.assertEqual(subprocess.run(["bash", "-c", code], env=self.env).returncode, 1)
-        (self.d / "revision").write_text("aaaaaaaaaaaa")
-        self.assertEqual(subprocess.run(["bash", "-c", code], env=self.env).returncode, 0)
 
 
 if __name__ == "__main__":

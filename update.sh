@@ -14,6 +14,10 @@ update() {
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
     git clone --depth 1 --branch "$branch" https://github.com/blindtechnique/awg3.git "$work/repo"
+    [[ -f "$work/repo/bin/safe_update.py" && -f "$work/repo/bin/awg_rollback.py" ]] || {
+        echo "Ветка $branch не поддерживает безопасное обновление с откатом" >&2
+        exit 1
+    }
     AWG_REPO_BRANCH="$branch" bash "$work/repo/install.sh" --safe-update </dev/null
 }
 

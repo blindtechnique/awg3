@@ -229,6 +229,8 @@ if [ ! -f "$SELF_DIR/bin/awg-client.sh" ]; then
     exec env AWG_NO_BOOTSTRAP=1 bash "$BOOT_DIR/repo/install.sh" "$@"
 fi
 REPO_DIR="$SELF_DIR"
+# Mirrors advertise rollback and AWG_UPDATE_RESULT to the Telegram worker.
+# AWG_SAFE_UPDATE_API=1
 if [[ ${1:-} == --safe-update ]]; then
     [ "$#" = 1 ] || { echo "--safe-update запускается отдельно" >&2; exit 2; }
     exec python3 -B "$REPO_DIR/bin/safe_update.py" "$REPO_DIR"
@@ -1598,7 +1600,7 @@ menu_installed() {
     echo "═══════════════════════════════════════════════════════════════"
     echo "  AmneziaWG уже установлен. Что делаем?"
     echo
-    echo "   1) Обновить код (клиенты и обфускация не меняются) [по умолчанию]"
+    echo "   1) Безопасное обновление с бэкапом, проверкой и откатом [по умолчанию]"
     echo "   2) Новый профиль обфускации (клиентам нужны новые конфиги)"
     echo "   3) Поставить/обновить Telegram-бота"
     echo "   4) Удалить Telegram-бота"
@@ -1606,10 +1608,11 @@ menu_installed() {
     echo "   6) Адрес подключения клиентов 2.0 и 3.1"
     echo "   7) Посмотреть или сменить UDP-порты 2.0 и 3.1"
     echo "   8) Домен маскировки клиентов 3.1"
+    echo "   9) Добавить отдельный профиль 3.1"
     echo "   0) Выход"
-    local c; ask_pick c 1 "0 1 2 3 4 5 6 7 8"
+    local c; ask_pick c 1 "0 1 2 3 4 5 6 7 8 9"
     case "$c" in
-        1) UPDATE=1 ;;
+        1) exec bash "$REPO_DIR/update.sh" "$REPO_BRANCH" ;;
         2) RECONFIGURE=1 ;;
         3) INSTALL_BOT=1 ;;
         4) REMOVE_BOT=1 ;;
@@ -1617,6 +1620,7 @@ menu_installed() {
         6) exec python3 -B "$REPO_DIR/bin/parallel31.py" --endpoints ;;
         7) exec python3 -B "$REPO_DIR/bin/parallel31.py" --ports ;;
         8) exec python3 -B "$REPO_DIR/bin/parallel31.py" --mimic31 ;;
+        9) exec python3 -B "$REPO_DIR/bin/parallel31.py" --add31 ;;
         *) exit 0 ;;
     esac
 }
@@ -2035,7 +2039,6 @@ main() {
         if [ "$UNINSTALL" = 1 ]; then uninstall_all; exit 0; fi
         if [ "$REMOVE_BOT" = 1 ]; then remove_bot_only; exit 0; fi
         if [ "$INSTALL_BOT" = 1 ]; then install_bot_only; exit 0; fi
-        if [ "$UPDATE" = 1 ]; then do_update; exit 0; fi
     fi
 
     install_base_deps
