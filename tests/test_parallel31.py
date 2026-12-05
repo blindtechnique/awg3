@@ -1,3 +1,5 @@
+import importlib.util
+import json
 import os
 import shutil
 from pathlib import Path
@@ -22,7 +24,7 @@ class Independent(unittest.TestCase):
         self.dest.mkdir()
         self.services = self.d / "services.env"
         self.services.write_text("WAN=eth0\nENDPOINT=example.org\nLAYER2=1\nLAYER3=1\n"
-                                 "SUBNET3=10.29.10\nPORT3=32123\nIFACE3=awg3\n")
+                                 "PORT2=32125\nSUBNET3=10.29.10\nPORT3=32123\nIFACE3=awg3\n")
         self.units = self.d / "units"
         self.bindir = self.d / "bin"
         self.units.mkdir()
@@ -129,7 +131,7 @@ class Independent(unittest.TestCase):
         self.args.defaults = False
         self.args.cookies31 = "off"
         with patch.object(sys.stdin, "isatty", return_value=True), patch(
-                "builtins.input", side_effect=["tls", "firefox", "example.org", "", "y", "22,33,33"]):
+                "builtins.input", side_effect=["", "tls", "firefox", "example.org", "", "", "", "", "y", "22,33,33"]):
             self.install()
         self.assertEqual(self.active, {"awg3@awg3"})
         self.assertEqual(self.restarts, 0)
@@ -236,7 +238,7 @@ esac''',
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                   start_new_session=True, text=True) as proc:
                 try:
-                    os.write(master, b"y\nmedium\nauto\nchrome\non\n\n\ny\n33\n")
+                    os.write(master, b"y\n42131\nmedium\nauto\nchrome\non\n\n\n\nthree.example.org\n\ny\n33\n")
                     output, _ = proc.communicate(timeout=25)
                 finally:
                     if proc.poll() is None:
@@ -261,6 +263,11 @@ esac''',
                                 capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         conf = self.dest / "clients/awg3/awg3-phone-am.conf"
+        self.assertIn("Endpoint = three.example.org:42131", conf.read_text())
+        for action in ("--ports", "--endpoints", "--mimic31"):
+            local = subprocess.run([sys.executable, "-B", self.dest / "parallel31.py", action, "--plan"],
+                                   cwd=self.d, capture_output=True, text=True)
+            self.assertEqual(local.returncode, 0, local.stderr)
         self.assertIn("RandomTrailers = on", conf.read_text())
         self.assertIn("DisableCookies = on", conf.read_text())
         self.assertIn("DNS = 1.1.1.1, 9.9.9.9", conf.read_text())
@@ -269,6 +276,133 @@ esac''',
         for f in (self.d / "obfuscation.env", self.d / "oldwg.conf",
                   self.dest / "clients/awg2/awg2-new-am.conf"):
             self.assertEqual(f.read_bytes(), before[f])
+
+    def test_endpoint_input(self):
+        validate = p.client_endpoints.validate
+        self.assertEqual(p.client_endpoints.validate("auto"), "")
+        self.assertEqual(p.client_endpoints.validate("new.example.org"), "new.example.org")
+        self.assertEqual(p.client_endpoints.validate("192.0.2.1"), "192.0.2.1")
+        for bad in ("", "https://host", "host:123", "a/b", "a..b", "-bad", "1.2.3.999",
+                    "vpn name", "$(id)", "host\nX=y", "x';id"):
+            with self.assertRaises(ValueError, msg=bad):
+                p.client_endpoints.validate(bad)
+
+    def test_mimic_wire_name(self):
+        import re
+        import ssl
+        host = "mask.example.org"
+        packet = p.gen.mk_tls_client_hello(1380, host)
+        data = b"".join(bytes.fromhex(h) if h else bytes(int(n))
+                        for h, n in re.findall(r"<b 0x([0-9a-f]+)>|<r (\d+)>", packet))
+        self.assertEqual(int.from_bytes(data[3:5], "big"), len(data)-5)
+        seen = []
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.set_servername_callback(lambda sock, name, context: seen.append(name))
+        incoming = ssl.MemoryBIO()
+        incoming.write(data)
+        with self.assertRaises(ssl.SSLError):  # No certificate on this parser.
+            ctx.wrap_bio(incoming, ssl.MemoryBIO(), server_side=True).do_handshake()
+        self.assertEqual(seen, [host])
+        self.assertIn(b"\x04mask\x07example\x03org\x00".hex(), p.gen.mk_dns_query(1380, host))
+        self.assertIn(host.encode().hex(), p.gen.mk_sip(1380, host))
+
+    def test_addresses_mimic_and_ports(self):
+        import runpy
+        self.legacy()
+        self.args.ports31 = "42131"
+        self.args.endpoint2 = "two.example.org"
+        self.args.endpoint31 = "three.example.org"
+        self.install()
+        (self.d / "oldwg.conf").write_text("[Interface]\nPrivateKey = keep\nListenPort = 32123\n")
+        (self.d / "obfuscation.env").write_text("AWG_Jc=4\n")
+        (self.dest / "clients/awg2/awg2-new-am.conf").unlink()
+        stub = self.d / "awg"
+        stub.write_text("#!/bin/sh\necho sample\n")
+        stub.chmod(0o700)
+        client = self.d / "client"
+        client.write_text((ROOT / "bin/awg-client.sh").read_text().replace(
+            "/etc/amnezia/amneziawg", str(self.d)).replace(str(p.DEST), str(self.dest)))
+        def issue(service, name, endpoint):
+            result = subprocess.run(["bash", client, "add", name, service], cwd=self.d, text=True,
+                                    env=dict(os.environ, AWG_LOCK=str(self.d / "lock")),
+                                    capture_output=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            conf = self.dest / "clients" / service / (service + "-" + name + "-am.conf")
+            self.assertIn("Endpoint = " + endpoint, conf.read_text())
+            return conf
+
+        def check_export(conf):
+            base = conf.name[:-len("-am.conf")]
+            uri = conf.with_name(base + ".vpn").read_text().strip()
+            data = runpy.run_path(str(ROOT / "bin/awg-export.py"))["decode_vpn_uri"](uri)
+            self.assertEqual(json.loads(data["containers"][0]["awg"]["last_config"])["config"], conf.read_text())
+            if importlib.util.find_spec("segno"):
+                for ext in (".png", "-vpn.png"):
+                    self.assertTrue(conf.with_name(base + ext).read_bytes().startswith(b"\x89PNG"))
+
+        def configure(fn, *answers):
+            with patch.object(sys.stdin, "isatty", return_value=True), patch("builtins.input", side_effect=answers):
+                fn(self.args, self.d, self.dest)
+
+        two = issue("awg2", "phone", "two.example.org:32123")
+        three = issue("awg3", "tablet", "three.example.org:42131")
+        before = self.snapshot()
+        self.args.defaults = False
+        self.args.endpoint2 = self.args.endpoint31 = None
+        configure(p.configure_endpoints, "1", "", "2", "new.example.org", "да")
+        self.assertEqual(two.read_bytes(), before[two])
+        self.assertEqual(three.read_bytes(), before[three].replace(b"three.example.org", b"new.example.org"))
+        check_export(three)
+        issue("awg2", "next", "example.org:32123")
+        issue("awg3", "next", "new.example.org:42131")
+        original = self.snapshot()
+        configure(p.configure_mimic, "mask.example.org", "y", "")
+        self.assertEqual(self.snapshot(), original)
+        configure(p.configure_mimic, "mask.example.org", "", "y")
+        self.assertEqual(three.read_bytes(), original[three])
+        encoded = b"mask.example.org".hex()
+        self.assertIn(encoded, issue("awg3", "masked", "new.example.org:42131").read_text())
+        configure(p.configure_mimic, "mask.example.org", "y", "y")
+        self.assertIn(encoded, three.read_text())
+        self.assertEqual(two.read_bytes(), before[two])
+        self.assertEqual((self.d / "obfuscation3.env").read_bytes(), before[self.d / "obfuscation3.env"])
+        check_export(three)
+        configure(p.configure_mimic, "profile", "y", "y")
+        self.assertNotIn(encoded, three.read_text())
+
+        live = {"oldwg": "32123", "awg3": "42131"}
+        fail = False
+        def runtime(*args, **kw):
+            if args[:2] == ("awg", "show"):
+                return subprocess.CompletedProcess(args, 0, live[args[2]])
+            if args[:2] == ("awg", "set"):
+                live[args[2]] = args[-1]
+                if fail and args[-1] == "45132":
+                    raise ValueError("bind failed")
+                return subprocess.CompletedProcess(args, 0)
+            return self.run_command(*args, **kw)
+        original = self.snapshot()
+        with patch.object(p, "run", runtime):
+            configure(p.configure_ports, "45131", "", "")
+            self.assertEqual(self.snapshot(), original)
+            fail = True
+            with self.assertRaisesRegex(ValueError, "bind failed"):
+                configure(p.configure_ports, "45131", "45132", "да")
+            self.assertEqual(live, {"oldwg": "32123", "awg3": "42131"})
+            self.assertEqual(self.snapshot(), original)
+            fail = False
+            # Occupied and duplicate ports must prompt again.
+            configure(p.configure_ports, "32124", "45131", "45131", "45132", "да")
+        self.assertEqual(live, {"oldwg": "45131", "awg3": "45132"})
+        for key, iface, path, old, new in (("2", "oldwg", two, b"32123", b"45131"),
+                                           ("3", "awg3", three, b"42131", b"45132")):
+            self.assertEqual(p.read_state(self.services)["PORT"+key], new.decode())
+            self.assertIn(b"ListenPort = " + new, (self.d / (iface + ".conf")).read_bytes())
+            self.assertEqual(path.read_bytes(), original[path].replace(b":" + old, b":" + new))
+            check_export(path)
+        self.assertEqual(p.read_state(self.d / "awg3.env")["PORT"], "45132")
+        self.assertEqual(self.envfile.read_bytes(), before[self.envfile])
+        issue("awg3", "moved", "new.example.org:45132")
 
     def test_admin_removal_needs_confirmation(self):
         with patch("builtins.input", side_effect=["n", "33", "", ""]):
@@ -291,6 +425,23 @@ esac''',
             self.install()
         self.assertFalse(self.active)
         self.assertEqual(old, self.snapshot())
+
+    def test_parallel_settings_preserve_legacy(self):
+        self.args.endpoint31 = "parallel.example.org"
+        self.install()
+        old = self.snapshot()
+        self.args.defaults = False
+        with patch.object(sys.stdin, "isatty", return_value=True), patch(
+                "builtins.input", side_effect=["mask.example.org", "y"]):
+            p.configure_mimic(self.args, self.d, self.dest)
+        state = p.read_state(self.services)
+        self.assertEqual(state["AWG_ENDPOINT31"], "parallel.example.org")
+        self.assertEqual(state["AWG_MIMIC31_HOST"], "mask.example.org")
+        self.assertNotIn("AWG_ENDPOINT3", state)
+        self.assertNotIn("AWG_MIMIC3_HOST", state)
+        for file in (self.d / "awg3.conf", self.d / "obfuscation3.env",
+                     self.dest / "clients/awg3/awg3-new-am.conf"):
+            self.assertEqual(file.read_bytes(), old[file])
 
     def test_independent(self):
         old = self.snapshot()

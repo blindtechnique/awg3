@@ -160,6 +160,10 @@ PORT2=41234
 SUBNET2=10.29.79
 WAN=eth0
 ENDPOINT=vpn.example.org
+AWG_ENDPOINT2=two.example.org
+AWG_ENDPOINT3=three.example.org
+AWG_MIMIC3_HOST=mask.example.org
+AWG_MIMIC3_I1='<r 32>'
 EOS
 printf "AWG_Jc='4'\n" > "$AWG/obfuscation.env"
 printf '[Interface]\nPrivateKey = SRV_KEY\nListenPort = 41234\n' > "$AWG/awg2.conf"
@@ -240,7 +244,16 @@ grep -q 'Job failed' "$W/r2.log" && ok "причина от systemd доехал
 
 # ═══════════════════════════════════════════════════════════════════════════
 head_ "6. Успешное восстановление снимает метку и возвращает ноль"
+sed -i '/^AWG_/s/example.org/changed.invalid/g; s/^PORT2=.*/PORT2=55555/; s/<r 32>/<r 12>/' "$AWG/services.env"
 bash "$BK" restore "$W/bk.tar.gz" >"$W/r3.log" 2>&1; rc=$?
+if ( . "$AWG/services.env" &&
+     [ "$ENDPOINT" = vpn.example.org ] && [ "$PORT2" = 41234 ] &&
+     [ "$AWG_ENDPOINT2" = two.example.org ] && [ "$AWG_ENDPOINT3" = three.example.org ] &&
+     [ "$AWG_MIMIC3_HOST" = mask.example.org ] && [ "$AWG_MIMIC3_I1" = '<r 32>' ] ); then
+    ok "местный общий адрес сохранён, порты, домены и маскировка восстановлены"
+else
+    bad "потеряны настройки при переносе"
+fi
 [ "$rc" = 0 ] && ok "код возврата 0" || bad "успешный прогон отдал $rc" "$(tail -3 "$W/r3.log")"
 [ -f "$MARK" ] && bad "метка осталась после успешного прогона" "доктор будет пугать зря" \
     || ok "метка снята"
@@ -389,7 +402,7 @@ got="$(ep_now)"
 grep -q "в архиве был $arch_ep" "$W/ep1.log" \
     && ok "и сказано, какой адрес был в архиве" \
     || bad "про архивный адрес не сказано" "$(tail -3 "$W/ep1.log")"
-grep -q -- "--reconfigure --host $arch_ep" "$W/ep1.log" \
+grep -q -- "install.sh --endpoints" "$W/ep1.log" \
     && ok "и напечатана команда, если переезда не было" \
     || bad "нет команды возврата" "владельцу неоткуда узнать, что делать"
 grep -q "раздать заново" "$W/ep1.log" \

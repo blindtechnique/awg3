@@ -151,6 +151,7 @@ check_endpoint_state() {
 
 # Обёрнуто в функцию, чтобы стенд вырезал её sed-ом, как check_ports.
 check_endpoint() {
+    local ENDPOINT="${1-${ENDPOINT:-}}"
     # Пустой объявленный адрес — не повод молчать: для портов в этом же файле
     # такой случай назван вслух («порт не объявлен в services.env»). Молча
     # уходя, доктор делал «адреса нет вовсе» неотличимым от исправного сервера,
@@ -204,7 +205,17 @@ check_endpoint() {
         *) ok "адрес сервера: $ENDPOINT" ;;
     esac
 }
-check_endpoint
+# Check only addresses actually used for issuance. The shared address can
+# legitimately be obsolete when every enabled layer has its own override.
+declare -A checked_hosts=()
+for slot in 2 3 31; do
+    enabled="LAYER$slot"; override="AWG_ENDPOINT$slot"
+    [ "${!enabled:-0}" = 1 ] || continue
+    host="${!override:-${ENDPOINT:-}}"
+    [ -z "${checked_hosts[x$host]:-}" ] || continue
+    checked_hosts[x$host]=1
+    check_endpoint "$host"
+done
 check_endpoint_state
 
 # ── интерфейсы слоёв ────────────────────────────────────────────────────────
@@ -355,7 +366,7 @@ check_client_hosts() {  # check_client_hosts <объявленный хост> <
         ok "$label: у всех $n конфигов Endpoint на $want"
     else
         warn "$label: $diff_n из $n конфигов выданы на другой адрес ($sample), объявлен $want"
-        warn "  этим клиентам надо раздать конфиги заново — regen-all адрес не меняет"
+        warn "  если прежний адрес недоступен, обновите файлы через install.sh --endpoints и раздайте заново — regen-all адрес не меняет"
     fi
 }
 
@@ -748,7 +759,7 @@ if [ "$LAYER2" = 1 ]; then
     check_live "${IFACE2:-awg2}" "$AWG_DIR/${IFACE2:-awg2}.conf"
     check_iface_env "${IFACE2:-awg2}" "${SUBNET2:-}" "${PORT2:-}" "${MTU2:-}" "${WAN:-}"
     check_ports "${IFACE2:-awg2}" "${PORT2:-}" "$DEST/clients/awg2" PORT2
-    check_client_hosts "${ENDPOINT:-}" "$DEST/clients/awg2" "${IFACE2:-awg2}"
+    check_client_hosts "${AWG_ENDPOINT2:-${ENDPOINT:-}}" "$DEST/clients/awg2" "${IFACE2:-awg2}"
     check_peers "$AWG_DIR/${IFACE2:-awg2}.conf" "$DEST/clients/awg2" "${IFACE2:-awg2}"
     check_client_mtu "${MTU2:-}" "$DEST/clients/awg2" "${IFACE2:-awg2}"
 fi
@@ -771,7 +782,7 @@ if [ "$LAYER3" = 1 ]; then
     check_live "${IFACE3:-awg3}" "$AWG_DIR/${IFACE3:-awg3}.conf"
     check_iface_env "${IFACE3:-awg3}" "${SUBNET3:-}" "${PORT3:-}" "${MTU3:-}" "${WAN:-}"
     check_ports "${IFACE3:-awg3}" "${PORT3:-}" "$DEST/clients/awg3" PORT3
-    check_client_hosts "${ENDPOINT:-}" "$DEST/clients/awg3" "${IFACE3:-awg3}"
+    check_client_hosts "${AWG_ENDPOINT3:-${ENDPOINT:-}}" "$DEST/clients/awg3" "${IFACE3:-awg3}"
     check_peers "$AWG_DIR/${IFACE3:-awg3}.conf" "$DEST/clients/awg3" "${IFACE3:-awg3}"
     check_client_mtu "${MTU3:-}" "$DEST/clients/awg3" "${IFACE3:-awg3}"
     if [ "$KMOD3" = 1 ]; then
@@ -901,7 +912,7 @@ inspect31() {
     check_iface_env "$iface" "$subnet" "$port" "$MTU31" "${WAN:-}"
     check_live "$iface" "$AWG_DIR/$iface.conf"
     check_ports "$iface" "$port" "$dir" "$port_key"
-    check_client_hosts "${ENDPOINT:-}" "$dir" "$iface"
+    check_client_hosts "${AWG_ENDPOINT31:-${ENDPOINT:-}}" "$dir" "$iface"
     check_peers "$AWG_DIR/$iface.conf" "$dir" "$iface"
     check_client_mtu "${MTU31:-}" "$dir" "$iface"
     if [ ! -s "$profile" ] || [ ! -s "$AWG_DIR/$iface.v3" ]; then

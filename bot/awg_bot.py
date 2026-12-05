@@ -310,13 +310,32 @@ async def show(c: CallbackQuery, text: str, markup: InlineKeyboardMarkup, stamp:
 
 # ── меню ──────────────────────────────────────────────────────────────────────
 
+def endpoint_header(l2, l3):
+    # Read on every menu opening so a standalone address change needs no bot restart.
+    default = server_host()
+    custom = {}
+    try:
+        with open(SERVICES_ENV, encoding="utf-8") as stream:
+            for line in stream:
+                key, _, value = line.partition("=")
+                if key in ("AWG_ENDPOINT2", "AWG_ENDPOINT3", "AWG_ENDPOINT31"):
+                    custom[key] = value.strip().strip("'\"")
+    except OSError:
+        pass
+    rows = [("2.0", "2", l2), (primary_version(), "3", l3), ("3.1", "31", has_parallel31())]
+    hosts = [(label, custom.get("AWG_ENDPOINT" + slot) or default) for label, slot, on in rows if on]
+    if not any(custom.values()):
+        return " · <code>" + html.escape(default) + "</code>"
+    return "".join(f"\nAWG {label} · <code>{html.escape(host)}</code>" for label, host in hosts)
+
+
 def menu_header() -> str:
     # в шапке показываем, какие слои реально подняты
     _l2, _l3 = layers_available()
     ver = " + ".join(v for v, enabled in (("2.0", _l2), (primary_version(), _l3)) if enabled)
     if has_parallel31():
         ver += " + 3.1"
-    return (f"🔐 <b>AmneziaWG {ver}</b> · <code>{html.escape(server_host())}</code>\n"
+    return (f"🔐 <b>AmneziaWG {ver}</b>{endpoint_header(_l2, _l3)}\n"
             "Выбери действие:")
 
 
@@ -506,13 +525,23 @@ def svc_is_v3(svc: str) -> bool:
     return svc in ("awg3", "awg31")
 
 
+def endpoint_note(path: str) -> str:
+    # The user may have kept older files. Show exactly what this attachment uses.
+    with open(path, encoding="utf-8") as conf:
+        for line in conf:
+            match = re.fullmatch(r"(?i)\s*Endpoint\s*=\s*([a-z0-9._:\[\]-]+:\d+)\s*(?:#.*)?", line.strip())
+            if match:
+                return "\nEndpoint = " + match[1]
+    return ""
+
+
 async def send_awg_files(chat: int, svc: str, name: str):
     base = os.path.join(CLIENT_DIR, svc, f"{svc}-{name}")
     conf, qr, vpn = base + "-am.conf", base + ".png", base + ".vpn"
     if os.path.exists(conf):
         await bot.send_document(
             chat, FSInputFile(conf, filename=f"{name}.conf"),
-            caption=f"📄 {svc}/{name} — AmneziaWG"
+            caption=f"📄 {svc}/{name} — AmneziaWG" + endpoint_note(conf)
                     + (profile_note(conf) if svc_is_v3(svc) else ""))
     # getsize > 0 — страховка от битого нулевого PNG: send_photo на пустом файле
     # роняет хендлер целиком, и пользователь остаётся с «⏳ Создаю…» навсегда.

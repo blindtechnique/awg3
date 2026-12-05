@@ -94,6 +94,10 @@ do_backup() {
 
     cp "$AWG_DIR"/*.conf "$AWG_DIR"/*.env "$AWG_DIR"/*.v3 "$AWG_DIR"/*.meta \
         "$stage/amneziawg/" 2>/dev/null || true
+    if [ ! -s "$AWG_DIR/services.env" ] || ! cmp -s "$AWG_DIR/services.env" "$stage/amneziawg/services.env"; then
+        err "Не удалось сохранить services.env с адресами, портами и маскировкой"
+        return 1
+    fi
     [ -d "$DEST/clients" ] && cp -r "$DEST/clients/." "$stage/clients/" 2>/dev/null || true
     cp "$DEST/expiry.tsv" "$DEST/install-state.env" "$stage/state/" 2>/dev/null || true
     # stats.db копировать простым cp НЕЛЬЗЯ. База открыта в режиме WAL
@@ -266,10 +270,9 @@ do_restore() {
         # нового клиента и лечится командой, о которой владелец не знает.
         sed -i "s|^ENDPOINT=.*|ENDPOINT='$ep_local'|" "$AWG_DIR/services.env"
         err "адрес сервера оставлен нынешний: $ep_local"
-        err "в архиве был $ep_arch — восстановленные конфиги указывают на него,"
-        err "их надо раздать заново (regen-all адрес не меняет)."
-        err "если переезда не было, вернуть архивный:"
-        err "    bash install.sh --reconfigure --host $ep_arch"
+        err "Общий адрес в архиве был $ep_arch. Индивидуальные адреса слоёв восстановлены."
+        err "Проверьте сохранённые файлы. Если адрес изменился, их нужно обновить и раздать заново."
+        err "Для выбора адреса и пересборки файлов запустите bash /opt/awg3/install.sh --endpoints"
     fi
     # Каталог клиентских ключей: пустой он означает не отказ копирования, а
     # архив без ключей — и тот, кто на него рассчитывает, обязан это узнать.

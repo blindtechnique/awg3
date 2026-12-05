@@ -99,8 +99,8 @@ pick_layer() {  # pick_layer <имя_переменной>
 screen_status() {
     cls
     printf '%s═══ Состояние ═══%s\n\n' "$c_hdr" "$c_x"
-    printf '  Адрес сервера : %s%s%s\n' "$c_b" "${ENDPOINT:-—}" "$c_x"
-    local svc iface port sub unit state n
+    printf '  Общий адрес   : %s%s%s\n' "$c_b" "${ENDPOINT:-—}" "$c_x"
+    local svc iface port sub unit state n key
     for svc in $(layers); do
         case "$svc" in
             awg2) iface="${IFACE2}"; port="${PORT2}"; sub="${SUBNET2}"; unit="awg-quick@${IFACE2}" ;;
@@ -110,6 +110,8 @@ screen_status() {
         if systemctl is-active --quiet "$unit"; then state="${c_ok}работает${c_x}"; else state="${c_no}остановлен${c_x}"; fi
         n="$(ls -1 "$DEST/clients/$svc"/*-am.conf 2>/dev/null | wc -l)"
         printf '\n  %sAmneziaWG %s%s  %b\n' "$c_b" "$(layer_label "$svc")" "$c_x" "$state"
+        key="AWG_ENDPOINT${svc#awg}"
+        printf '    адрес выдачи %s\n' "${!key:-${ENDPOINT:-—}}"
         printf '    интерфейс %s · порт %s · подсеть %s.0/24 · клиентов %s\n' \
             "$iface" "$port" "$sub" "$n"
     done
@@ -285,38 +287,32 @@ screen_backup() {
     pause
 }
 
-# Порт — единственная настройка, которая меняется ПОСЛЕ выдачи конфигов и при
-# этом делает их недействительными. Поэтому предупреждение стоит до вопроса о
-# номере, а не после: прочитать его надо прежде, чем вводить порт.
-screen_ports() {
+profile_settings() {
     cls
-    printf '%s═══ UDP-порты ═══%s\n\n' "$c_hdr" "$c_x"
-    "$DEST/awg-port.sh" show || true
-    echo
-    if [ "${LAYER2:-0}" = 1 ]; then echo "   1) Сменить порт слоя 2.0"; fi
-    if [ "${LAYER3:-0}" = 1 ]; then echo "   2) Сменить порт слоя awg3"; fi
-    if [ "${LAYER31:-0}" = 1 ]; then echo "   3) Сменить порт слоя awg31"; fi
-    echo "   0) Назад"
-    local a; printf '\n  Выбор [0]: '; read -r a || a=0
-    local svc=""
-    case "${a:-0}" in
-        1) [ "${LAYER2:-0}" = 1 ] && svc=awg2 ;;
-        2) [ "${LAYER3:-0}" = 1 ] && svc=awg3 ;;
-        3) [ "${LAYER31:-0}" = 1 ] && svc=awg31 ;;
-    esac
-    [ -n "$svc" ] || return 0
-    echo
-    printf '  %s⚠️  После смены порта КАЖДОМУ клиенту этого слоя придётся%s\n' "$c_no" "$c_x"
-    printf '  %s    заново скачать конфиг: старый файл указывает на прежний%s\n' "$c_no" "$c_x"
-    printf '  %s    порт и больше не соединится.%s\n' "$c_no" "$c_x"
-    local p; printf '\n  Новый порт (Enter — подобрать свободный, 0 — отмена): '
-    read -r p || p=0
-    p="$(printf '%s' "$p" | tr -d ' \t\r')"
-    [ "$p" = 0 ] && return 0
-    [ -z "$p" ] && p=auto
-    cls
-    "$DEST/awg-port.sh" set "$svc" "$p" || true
+    python3 -B "$DEST/parallel31.py" "$1" || true
     pause
+    # Reload all settings, including fields removed during a reset.
+    exec bash "$DEST/awg-menu.sh"
+}
+
+screen_ports() {
+    # Keep the original command available for an existing 3.0 layer.
+    if [ "${LAYER3:-0}" = 1 ] && [ "$(primary_version)" = 3.0 ]; then
+        local answer
+        read -rp "Изменить порт старого 3.0? Enter перейдёт к 2.0 и 3.1 [y/N] " answer || return 0
+        case "$answer" in
+            y|Y|д|Д)
+                "$DEST/awg-port.sh" show || true
+                read -rp "Новый UDP-порт 3.0 или auto (Enter — отмена) " answer || return 0
+                [ -n "$answer" ] || return 0
+                local confirm
+                read -rp "Старый порт закроется. Потребуется обновить клиентов 3.0. Продолжить? [y/N] " confirm || return 0
+                case "$confirm" in y|Y|д|Д) "$DEST/awg-port.sh" set awg3 "$answer" || true ;; esac
+                pause
+                exec bash "$DEST/awg-menu.sh" ;;
+        esac
+    fi
+    profile_settings --ports
 }
 
 screen_doctor() {
@@ -427,7 +423,7 @@ while :; do
     [ "${LAYER31:-0}" != 1 ] || ver="$ver + 3.1"
     printf '%s╔══════════════════════════════════════════════╗%s\n' "$c_hdr" "$c_x"
     printf '%s║%s  AmneziaWG %-34s%s║%s\n' "$c_hdr" "$c_x" "$ver" "$c_hdr" "$c_x"
-    printf '%s║%s  %-44s%s║%s\n' "$c_hdr" "$c_x" "${ENDPOINT:-—}" "$c_hdr" "$c_x"
+    printf '%s║%s  %-44s%s║%s\n' "$c_hdr" "$c_x" "Общий адрес — ${ENDPOINT:-—}" "$c_hdr" "$c_x"
     printf '%s╚══════════════════════════════════════════════╝%s\n\n' "$c_hdr" "$c_x"
     echo "   1) Состояние"
     echo "   2) Список клиентов"
@@ -442,7 +438,9 @@ while :; do
     echo "  11) Бэкап и восстановление"
     echo "  12) Сервисы и журналы"
     echo "  13) Telegram-бот"
-    echo "  14) Удалить AmneziaWG полностью"
+    echo "  14) Адрес подключения клиентов 2.0 и 3.1"
+    echo "  15) Домен маскировки клиентов 3.1"
+    echo "  16) Удалить AmneziaWG полностью"
     echo "   0) Выход"
     printf '\n  Выбор: '
     read -r choice || exit 0
@@ -460,7 +458,9 @@ while :; do
         11) screen_backup ;;
         12) screen_service ;;
         13) screen_bot ;;
-        14) screen_uninstall ;;
+        14) profile_settings --endpoints ;;
+        15) profile_settings --mimic31 ;;
+        16) screen_uninstall ;;
         0|q|"") clear; exit 0 ;;
         *) ;;
     esac

@@ -30,6 +30,10 @@
 #   --awg 2|3.1|both    какие версии поднять (по умолчанию спросит)
 #   --host HOST       домен или IP для Endpoint клиентских конфигов
 #   --preset X --template Y --fp Z --mtu N   обфускация без вопросов
+#   --endpoints       адрес выдачи отдельно для 2.0 и 3.1, замена старых файлов по выбору
+#   --endpoint2 HOST / --endpoint31 HOST с --endpoints или --add31 (auto = общий адрес)
+#   --ports           сменить рабочие UDP-порты после подтверждения
+#   --mimic31         домен маскировки клиентов 3.1 без смены ключей
 #   --add31 [--plan] [--ports31 PORT] [--preset31 medium]
 #                     добавить 3.1 без смены старых профилей и ключей
 #                     --defaults оставляет админов и выбирает стандартные параметры
@@ -209,8 +213,16 @@ if [ ! -f "$SELF_DIR/bin/awg-client.sh" ]; then
     exec env AWG_NO_BOOTSTRAP=1 bash "$BOOT_DIR/repo/install.sh" "$@"
 fi
 REPO_DIR="$SELF_DIR"
-for arg in "$@"; do
-    if [ "$arg" = --add31 ]; then exec python3 -B "$REPO_DIR/bin/parallel31.py" "$@"; fi
+# Preserve the original --ports A,B syntax for first installations.
+for ((i=1; i<=$#; i++)); do
+    next=$((i+1))
+    case "${!i}" in
+        --ports)
+            if [ -z "${!next:-}" ] || [[ "${!next}" == --* ]]; then
+                exec python3 -B "$REPO_DIR/bin/parallel31.py" "$@"
+            fi ;;
+        --add31|--endpoints|--mimic31) exec python3 -B "$REPO_DIR/bin/parallel31.py" "$@" ;;
+    esac
 done
 
 STAGE_ENGINE=""
@@ -1001,9 +1013,8 @@ plan_services() {
         if [ "${PLAN:-0}" != 1 ] && has_tty; then
             echo > /dev/tty
             echo "═══════════════════════════════════════════════════════════════" > /dev/tty
-            echo "  UDP-порты. Закрепляются НАВСЕГДА: от порта зависит Endpoint" > /dev/tty
-            echo "  во всех выданных конфигах, и сменить его потом — значит" > /dev/tty
-            echo "  раздать клиентам новые файлы (awg-port set)." > /dev/tty
+            echo "  У каждой версии AWG свой UDP-порт. Enter выберет свободный." > /dev/tty
+            echo "  Позже порт можно сменить через пункт 7 с обновлением клиентских файлов." > /dev/tty
             echo > /dev/tty
             case "${AWG_VER:-both}" in
                 2) ask_port ans2 "слоя 2.0" "" ;;
@@ -1026,7 +1037,7 @@ plan_services() {
     # маршрута по умолчанию (IPv6-only, контейнер) ip отдаёт 2 и убивал первую
     # установку прямо здесь. Пустой WAN законен — он лишь подсказка для NAT.
     WAN="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1); exit}' || true)"
-    log "Порты: 2.0 → $PORT2, $(primary_version) → $PORT3 (закрепляются навсегда)"
+    log "Порты: 2.0 → $PORT2, $(primary_version) → $PORT3 (сохраняются при обновлении)"
 }
 
 write_services() {
@@ -1063,8 +1074,12 @@ write_services() {
             printf "LAYER31=1\nIFACE31=%s\nSUBNET31=%s\nPORT31=%s\nMTU31=%s\n" \
                 "$IFACE31" "$SUBNET31" "$PORT31" "$MTU31"
         fi
-    } > "$SERVICES"
-    chmod 600 "$SERVICES"
+        if [ -f "$SERVICES" ]; then
+            sed -nE '/^(AWG_ENDPOINT(2|3|31)|AWG_MIMIC(3|31)_(HOST|I[1-5]))=/p' "$SERVICES"
+        fi
+    } > "$SERVICES.new"
+    chmod 600 "$SERVICES.new"
+    mv -f "$SERVICES.new" "$SERVICES"
 }
 
 # ── серверные интерфейсы ─────────────────────────────────────────────────────
@@ -1551,7 +1566,8 @@ do_update() {
             finish_go_start restart "awg3@${IFACE3:-awg3}" || return 1
         fi
     fi
-    log "Обновление завершено. Выданные профили сохранены."
+    if [ -t 0 ]; then python3 -B "$REPO_DIR/bin/parallel31.py" --endpoints; fi
+    log "Обновление завершено. Если меняли адрес, проверьте Endpoint на устройствах."
 }
 
 # ── меню при запуске без флагов на установленном сервере ─────────────────────
@@ -1564,14 +1580,20 @@ menu_installed() {
     echo "   3) Поставить/обновить Telegram-бота"
     echo "   4) Удалить Telegram-бота"
     echo "   5) Полностью удалить AmneziaWG"
-    echo "   6) Выйти"
-    local c; ask_pick c 1 "1 2 3 4 5 6"
+    echo "   6) Адрес подключения клиентов 2.0 и 3.1"
+    echo "   7) Посмотреть или сменить UDP-порты 2.0 и 3.1"
+    echo "   8) Домен маскировки клиентов 3.1"
+    echo "   0) Выход"
+    local c; ask_pick c 1 "0 1 2 3 4 5 6 7 8"
     case "$c" in
         1) UPDATE=1 ;;
         2) RECONFIGURE=1 ;;
         3) INSTALL_BOT=1 ;;
         4) REMOVE_BOT=1 ;;
         5) UNINSTALL=1 ;;
+        6) exec python3 -B "$REPO_DIR/bin/parallel31.py" --endpoints ;;
+        7) exec python3 -B "$REPO_DIR/bin/parallel31.py" --ports ;;
+        8) exec python3 -B "$REPO_DIR/bin/parallel31.py" --mimic31 ;;
         *) exit 0 ;;
     esac
 }
@@ -1706,9 +1728,9 @@ plan_report() {
         [ "$pl2" = 1 ] && echo "    ! kernel-модуль amneziawg — сборка из исходников"
         [ "$pl3" = 1 ] && echo "    ! датапас amneziawg-go — сборка из исходников"
         if [ -n "$CLI_PORTS" ]; then
-            echo "    ! интерфейсы, UDP-порты ${CLI_PORTS%%,*} и ${CLI_PORTS##*,} (закрепляются навсегда)"
+            echo "    ! интерфейсы, UDP-порты ${CLI_PORTS%%,*} и ${CLI_PORTS##*,} (сохраняются при обновлении)"
         else
-            echo "    ! интерфейсы, случайные свободные UDP-порты (закрепляются навсегда)"
+            echo "    ! интерфейсы, случайные свободные UDP-порты (сохраняются при обновлении)"
         fi
         echo "    ! ключи сервера и новый профиль обфускации"
         echo "    ! юниты systemd, симлинки в /usr/local/bin, каталог $DEST"
@@ -2075,7 +2097,14 @@ main() {
     fi
 
     echo
-    log "✅ Готово. Адрес сервера: $ENDPOINT"
+    if [ -t 0 ]; then
+        python3 -B "$REPO_DIR/bin/parallel31.py" --endpoints
+        if { [ "${LAYER31:-0}" = 1 ] || { [ "$LAYER3" = 1 ] && [ "$(primary_version)" = 3.1 ]; }; } &&
+           ask_yn "Настроить домен маскировки клиентов 3.1?" n; then
+            python3 -B "$REPO_DIR/bin/parallel31.py" --mimic31
+        fi
+    fi
+    log "✅ Готово. Общий адрес сервера — $ENDPOINT"
     [ "$LAYER2" = 1 ] && log "   слой 2.0: $IFACE2, порт $PORT2, подсеть ${SUBNET2}.0/24"
     [ "$LAYER3" = 1 ] && log "   слой $(primary_version): $IFACE3, порт $PORT3, подсеть ${SUBNET3}.0/24"
     echo

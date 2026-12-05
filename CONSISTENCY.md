@@ -42,13 +42,13 @@
 
 | значение | источник истины | копии | проверяет | уровень |
 |---|---|---|---|---|
-| адрес сервера | `services.env:ENDPOINT` | `Endpoint` в каждом клиентском конфиге | `check_client_hosts` | warn |
+| адрес сервера | `services.env:AWG_ENDPOINT2/3/31`, иначе `ENDPOINT` | `Endpoint` в каждом клиентском конфиге | `check_client_hosts` | warn |
 | адрес сервера (разбор) | — | `Endpoint` без разбираемого хоста | `check_client_hosts` | bad |
 | адрес сервера (DNS) | `services.env:ENDPOINT` | A-записи домена, адреса машины | `check_endpoint` | warn |
-| порт | `services.env:PORT2`, `PORT3` | `ListenPort` серверного конфига | `check_ports` | bad |
-| порт | `services.env:PORT2`, `PORT3` | порт в `Endpoint` клиентов | `check_ports` | bad |
+| порт | `services.env:PORT2`, `PORT3`, `PORT31` | `ListenPort` серверного конфига | `check_ports` | bad |
+| порт | `services.env:PORT2`, `PORT3`, `PORT31` | порт в `Endpoint` клиентов | `check_ports` | bad |
 | порт (годность) | — | порт вне 1..65535 в `Endpoint` | `check_client_ports` | bad |
-| порт | `services.env:PORT2`, `PORT3` | `PORT` в `<iface>.env` | `check_iface_env` | bad |
+| порт | `services.env:PORT2`, `PORT3`, `PORT31` | `PORT` в `<iface>.env` | `check_iface_env` | bad |
 | MTU | `services.env:MTU2`, `MTU3` | `MTU` в клиентских конфигах | `check_client_mtu` | warn |
 | MTU | `services.env:MTU2`, `MTU3` | `MTU` в `<iface>.env` | `check_iface_env` | warn |
 | подсеть | `services.env:SUBNET2`, `SUBNET3` | `SUBNET` в `<iface>.env` | `check_iface_env` | bad |
@@ -78,6 +78,8 @@
 
 **Ванильные артефакты (`.ovpn`, QR, `vpn://`).** Они несут хост и порт, но
 пересоздаются не нами, и сверка требовала бы разбирать чужие форматы.
+
+Старые файлы могут намеренно сохранять прежний адрес. Отдельная клиентская маскировка хранится в `services.env` под ключами `AWG_MIMIC3_*` или `AWG_MIMIC31_*`. Эти I-пакеты могут отличаться от серверного профиля без нарушения согласования.
 
 ## Чего эта модель не покрывает
 

@@ -149,6 +149,16 @@ load_obfuscation() {
     for field in $keys; do local "AWG_$field="; done
     # shellcheck disable=SC1090
     . "$STATE_ENV"
+    # Client-only signature packets do not change the server handshake profile.
+    if [ "$LAYER" = 3 ]; then
+        local override="AWG_MIMIC${SVC#awg}_HOST"
+        if [ -n "${!override:-}" ]; then
+            for field in I1 I2 I3 I4 I5; do
+                override="AWG_MIMIC${SVC#awg}_$field"
+                printf -v "AWG_$field" '%s' "${!override:-}"
+            done
+        fi
+    fi
     AWG_OBFUSCATION=""
     local k v val
     for k in $keys; do
@@ -206,7 +216,8 @@ add_client() {
     local cpriv cpub cpsk cip host dns
     cpriv="$(awg genkey)"; cpub="$(printf '%s' "$cpriv" | awg pubkey)"
     cpsk="$(awg genpsk)"; cip="$(next_ip)"
-    host="${ENDPOINT:-}"
+    local key="AWG_ENDPOINT${SVC#awg}"
+    host="${!key:-${ENDPOINT:-}}"
     [ -n "$host" ] || host="$(curl -4 -fsS --max-time 10 https://api.ipify.org 2>/dev/null || true)"
     dns="${DNS:-1.1.1.1, 8.8.8.8}"
 

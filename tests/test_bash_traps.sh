@@ -259,6 +259,7 @@ else
     # MTU/DNS/WAN восстановимы, порт и подсеть — нет.
     old="$WORK/old.env"
     printf "IFACE2='awg2'\nIFACE3='awg3'\nSUBNET2='10.29.79'\nSUBNET3='10.29.80'\nPORT2='51820'\nPORT3='51821'\n" > "$old"
+    printf "AWG_ENDPOINT2='two.example.org'\nAWG_MIMIC3_HOST='mask.example.org'\nAWG_MIMIC3_I1='<r 32>'\n" >> "$old"
     out="$(bash -c "set -euo pipefail
         SERVICES='$old'; AWG_DIR='$WORK'; CLI_PORTS=''; CLI_MTU=''; CLI_DNS=''
         LAYER2=1; LAYER3=1; ENDPOINT='vpn.example.org'; CLIENT_DIR='$WORK/clients'; PLAN=0
@@ -272,6 +273,12 @@ else
         *ДОШЛИ*) ok "старый файл без MTU/DNS/WAN доезжает до записи" ;;
         *) bad "старая установка получила отказ" "вышло «$(printf '%s' "$out" | head -2 | tr '\n' ' ')»" ;;
     esac
+    if ( . "$old" && [ "$AWG_ENDPOINT2" = two.example.org ] &&
+         [ "$AWG_MIMIC3_HOST" = mask.example.org ] && [ "$AWG_MIMIC3_I1" = '<r 32>' ] ); then
+        ok "повторная запись плана сохраняет адрес и маскировку"
+    else
+        bad "потеряны параметры выдачи"
+    fi
     grep -q "PORT2='51820'" "$old" && ok "порт при этом не выдуман заново" \
         || bad "порт изменился" "выданные конфиги перестанут подключаться"
 fi
