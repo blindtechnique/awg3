@@ -365,7 +365,7 @@ esac''',
             if importlib.util.find_spec("segno"):
                 for ext, payload in ((".conf.png", conf.read_text()), (".vpn.png", uri)):
                     image = conf.with_name(base + ext)
-                    if len(payload.encode()) > 2953:  # QR version 40-L byte capacity
+                    if ext == ".vpn.png" and len(payload.encode()) > 2953:
                         self.assertFalse(image.exists())
                     else:
                         self.assertTrue(image.read_bytes().startswith(b"\x89PNG"))
