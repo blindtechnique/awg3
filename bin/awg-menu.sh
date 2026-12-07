@@ -169,7 +169,8 @@ screen_client_add() {
     if command -v qrencode >/dev/null 2>&1 && [ -f "$a" ]; then
         echo
         printf '%sQR-код конфига (сканируй в приложении AmneziaWG):%s\n' "$c_b" "$c_x"
-        "$PY" "$DEST/awg-export.py" "$a" --qr-text | qrencode -t ANSIUTF8 -l L || \
+        "$PY" "$DEST/awg-export.py" "$a" --terminal-qr || \
+            "$PY" "$DEST/awg-export.py" "$a" --qr-text | qrencode -t ANSIUTF8 -l L || \
             echo "QR недоступен. Используйте файл или ссылку."
     fi
     pause
@@ -207,7 +208,8 @@ screen_client_show() {
     [ -f "${base}.vpn" ] && { printf '\n%sСсылка vpn://%s\n' "$c_b" "$c_x"; cat "${base}.vpn"; echo; }
     if command -v qrencode >/dev/null 2>&1; then
         printf '\n%sQR-код:%s\n' "$c_b" "$c_x"
-        "$PY" "$DEST/awg-export.py" "$conf" --qr-text | qrencode -t ANSIUTF8 -l L || \
+        "$PY" "$DEST/awg-export.py" "$conf" --terminal-qr || \
+            "$PY" "$DEST/awg-export.py" "$conf" --qr-text | qrencode -t ANSIUTF8 -l L || \
             echo "QR недоступен. Используйте файл или ссылку."
     fi
     pause
